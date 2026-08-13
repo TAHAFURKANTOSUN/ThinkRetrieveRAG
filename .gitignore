@@ -1,0 +1,148 @@
+# ============================================================
+# rag-system / .gitignore
+# ============================================================
+
+
+# ------------------------------------------------------------
+# Sirlar  -  ASLA commit'lenmemeli
+# ------------------------------------------------------------
+# .env icinde HF_TOKEN ve T1_API_KEY var.
+.env
+.env.*
+!.env.example
+
+*.pem
+*.key
+kaggle.json
+secrets.json
+credentials.json
+
+
+# ------------------------------------------------------------
+# Python
+# ------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+.venv/
+venv/
+env/
+ENV/
+
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+
+# ------------------------------------------------------------
+# Jupyter / Kaggle
+# ------------------------------------------------------------
+.ipynb_checkpoints/
+*/.ipynb_checkpoints/*
+
+# DIKKAT: notebook'lar takip ediliyor ama cikti hucrelerinde
+# T1_API_KEY ve tunnel URL'i basili kalabiliyor.
+# Commit'ten once "Restart & Clear Output" yap veya:
+#   pip install nbstripout && nbstripout --install
+
+
+# ------------------------------------------------------------
+# Cloudflare tunnel
+# ------------------------------------------------------------
+cloudflared
+cloudflared.log
+*.log
+logs/
+
+
+# ------------------------------------------------------------
+# Uygulama runtime dosyalari
+# ------------------------------------------------------------
+# main.py yuklenen dosyalari buraya yazip siliyor.
+# NOT: "uploads/" degil "uploads/*" -  aksi halde git klasore hic
+# girmez ve asagidaki !uploads/.gitkeep istisnasi calismaz.
+uploads/*
+!uploads/.gitkeep
+
+# Korpus / kaynak belgeler (buyuk dosyalar).
+# Belgeleri repo'da tutmak istersen bu iki satiri sil.
+data/*
+!data/.gitkeep
+
+
+# ------------------------------------------------------------
+# Model agirliklari ve embedding cache
+# (Mursit-Large, HF cache vb.)
+# ------------------------------------------------------------
+models/
+checkpoints/
+.cache/
+.huggingface/
+*.safetensors
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.bin
+
+
+# ------------------------------------------------------------
+# OpenSearch
+# ------------------------------------------------------------
+# Named volume kullaniliyor ama yerel bind-mount denenirse diye:
+opensearch_data/
+opensearch-data/
+docker-compose.override.yml
+
+
+# ------------------------------------------------------------
+# Frontend (su an statik; ileride build eklenirse)
+# ------------------------------------------------------------
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+.parcel-cache/
+.vite/
+npm-debug.log*
+yarn-error.log*
+
+
+# ------------------------------------------------------------
+# Editor / IDE
+# ------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+
+# ------------------------------------------------------------
+# Isletim sistemi
+# ------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+
+# ------------------------------------------------------------
+# Gecici dosyalar
+# ------------------------------------------------------------
+tmp/
+temp/
+*.tmp
+*.bak
+*.orig

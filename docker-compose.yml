@@ -1,0 +1,40 @@
+services:
+
+  opensearch:
+    image: opensearchproject/opensearch:latest
+    container_name: rag-opensearch
+
+    environment:
+      - discovery.type=single-node
+      - bootstrap.memory_lock=true
+
+      # Test/development aşaması
+      - DISABLE_SECURITY_PLUGIN=true
+
+      - OPENSEARCH_JAVA_OPTS=-Xms4g -Xmx4g
+
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+
+    ports:
+      - "9200:9200"
+      - "9600:9600"
+
+    networks:
+      - rag-network
+
+    restart: unless-stopped
+
+
+volumes:
+  opensearch_data:
+
+
+networks:
+  rag-network:
+    driver: bridge

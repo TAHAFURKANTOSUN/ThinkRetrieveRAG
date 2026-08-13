@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="tr">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+
+    <title>RAG Document Manager</title>
+
+    <link
+        rel="stylesheet"
+        href="style.css"
+    >
+
+</head>
+
+
+<body>
+
+<div class="app">
+
+    <!-- SIDEBAR -->
+
+    <aside class="sidebar">
+
+        <div class="brand">
+
+            <div class="brand-icon">
+                R
+            </div>
+
+            <div>
+                <h1>RAG System</h1>
+                <span>Document Manager</span>
+            </div>
+
+        </div>
+
+
+        <nav>
+
+            <button
+                class="nav-item active"
+                data-page="documents"
+            >
+                <span>📄</span>
+                Belgeler
+            </button>
+
+            <button
+                class="nav-item"
+                data-page="upload"
+            >
+                <span>⬆</span>
+                Belge Yükle
+            </button>
+
+        </nav>
+
+
+        <div class="system-status">
+
+            <div class="status-title">
+                Sistem Durumu
+            </div>
+
+            <div class="status-row">
+
+                <span class="status-dot"></span>
+
+                <span id="systemStatus">
+                    Kontrol ediliyor...
+                </span>
+
+            </div>
+
+        </div>
+
+    </aside>
+
+
+    <!-- MAIN -->
+
+    <main class="main">
+
+        <!-- HEADER -->
+
+        <header class="header">
+
+            <div>
+
+                <h2 id="pageTitle">
+                    Belgeler
+                </h2>
+
+                <p id="pageDescription">
+                    RAG sistemindeki belgeleri yönetin.
+                </p>
+
+            </div>
+
+
+            <button
+                id="uploadButton"
+                class="primary-button"
+            >
+
+                <span>＋</span>
+
+                Belge Yükle
+
+            </button>
+
+        </header>
+
+
+        <!-- CONTENT -->
+
+        <section class="content">
+
+
+            <!-- DOCUMENTS PAGE -->
+
+            <div
+                id="documentsPage"
+                class="page active"
+            >
+
+                <div class="stats">
+
+                    <div class="stat-card">
+
+                        <div class="stat-icon">
+                            📄
+                        </div>
+
+                        <div>
+
+                            <span>
+                                Toplam Belge
+                            </span>
+
+                            <strong id="documentCount">
+                                0
+                            </strong>
+
+                        </div>
+
+                    </div>
+
+
+                    <div class="stat-card">
+
+                        <div class="stat-icon">
+                            🧩
+                        </div>
+
+                        <div>
+
+                            <span>
+                                Child Chunk
+                            </span>
+
+                            <strong id="chunkCount">
+                                -
+                            </strong>
+
+                        </div>
+
+                    </div>
+
+
+                    <div class="stat-card">
+
+                        <div class="stat-icon">
+                            🔎
+                        </div>
+
+                        <div>
+
+                            <span>
+                                Vector Search
+                            </span>
+
+                            <strong>
+                                Aktif
+                            </strong>
+
+                        </div>
+
+                    </div>
+
+                </div>
+
+
+                <!-- DOCUMENT TABLE -->
+
+                <div class="panel">
+
+                    <div class="panel-header">
+
+                        <div>
+
+                            <h3>
+                                Belgeler
+                            </h3>
+
+                            <p>
+                                OpenSearch üzerinde bulunan belgeler
+                            </p>
+
+                        </div>
+
+
+                        <button
+                            id="refreshButton"
+                            class="secondary-button"
+                        >
+                            ↻ Yenile
+                        </button>
+
+                    </div>
+
+
+                    <div class="table-wrapper">
+
+                        <table>
+
+                            <thead>
+
+                                <tr>
+
+                                    <th>
+                                        Belge
+                                    </th>
+
+                                    <th>
+                                        Tür
+                                    </th>
+
+                                    <th>
+                                        Boyut
+                                    </th>
+
+                                    <th>
+                                        Durum
+                                    </th>
+
+                                    <th>
+                                        İşlem
+                                    </th>
+
+                                </tr>
+
+                            </thead>
+
+
+                            <tbody id="documentTable">
+
+                                <tr>
+
+                                    <td
+                                        colspan="5"
+                                        class="empty"
+                                    >
+                                        Henüz belge yüklenmedi.
+                                    </td>
+
+                                </tr>
+
+                            </tbody>
+
+                        </table>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+
+            <!-- UPLOAD PAGE -->
+
+            <div
+                id="uploadPage"
+                class="page"
+            >
+
+                <div class="upload-container">
+
+                    <div
+                        id="dropZone"
+                        class="drop-zone"
+                    >
+
+                        <div class="upload-icon">
+                            ↑
+                        </div>
+
+                        <h3>
+                            Belgelerinizi buraya bırakın
+                        </h3>
+
+                        <p>
+                            veya bilgisayarınızdan seçin
+                        </p>
+
+
+                        <button
+                            id="selectButton"
+                            class="primary-button"
+                        >
+                            Dosya Seç
+                        </button>
+
+
+                        <input
+                            id="fileInput"
+                            type="file"
+                            hidden
+                            multiple
+                            accept=".pdf,.doc,.docx,.txt,.md"
+                        >
+
+
+                        <div class="supported">
+
+                            Desteklenen formatlar:
+                            PDF, DOC, DOCX, TXT, MD
+
+                        </div>
+
+                    </div>
+
+
+                    <!-- FILE LIST -->
+
+                    <div
+                        id="fileList"
+                        class="file-list hidden"
+                    >
+
+                        <div class="file-list-header">
+
+                            <h3>
+                                Yüklenecek Belgeler
+                            </h3>
+
+                            <button
+                                id="clearFiles"
+                                class="text-button"
+                            >
+                                Temizle
+                            </button>
+
+                        </div>
+
+
+                        <div id="selectedFiles"></div>
+
+
+                        <button
+                            id="startUpload"
+                            class="primary-button upload-submit"
+                        >
+
+                            ⬆
+
+                            Belgeleri İşle
+
+                        </button>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+        </section>
+
+    </main>
+
+</div>
+
+
+<!-- TOAST -->
+
+<div
+    id="toast"
+    class="toast"
+>
+</div>
+
+
+<script src="app.js"></script>
+
+</body>
+
+</html>
