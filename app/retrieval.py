@@ -1,11 +1,11 @@
 import os
 
 from sentence_transformers import SentenceTransformer
-
 from app.opensearch.client import (
     get_client,
     OPENSEARCH_INDEX
 )
+from app.reranker import rerank
 
 
 MODEL_NAME = os.getenv(
@@ -39,7 +39,8 @@ embedding_model = SentenceTransformer(
 
 def retrieve(
     query: str,
-    top_k: int = 5
+    top_k: int = 5,
+    candidate_k: int = 20
 ):
 
     client = get_client()
@@ -67,7 +68,7 @@ def retrieve(
 
     search_body = {
 
-        "size": top_k,
+        "size": candidate_k,
 
         "_source": [
 
@@ -98,7 +99,7 @@ def retrieve(
                                     query_embedding.tolist(),
 
                                 "k":
-                                    top_k
+                                    candidate_k
 
                             }
 
@@ -138,9 +139,12 @@ def retrieve(
     )
 
 
-    child_hits = (
-        response["hits"]["hits"]
-    )
+    child_hits = response["hits"]["hits"]
+    child_hits = rerank(
+    query=query,
+    hits=child_hits,
+    top_k=top_k
+)
 
 
     # ========================================================
