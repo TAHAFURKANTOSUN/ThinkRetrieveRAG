@@ -1,36 +1,19 @@
 import os
 
-from sentence_transformers import SentenceTransformer
 from app.opensearch.client import (
     get_client,
     OPENSEARCH_INDEX
 )
-from app.reranker import rerank
+from app.reranker_client import rerank
 
 
-MODEL_NAME = os.getenv(
-    "MURSIT_MODEL",
-    "newmindai/Mursit-Large"
-)
-
-DEVICE = os.getenv(
-    "MURSIT_DEVICE",
-    "cuda"
-)
 
 
 # ============================================================
 # MURSIT
 # ============================================================
 
-embedding_model = SentenceTransformer(
 
-    MODEL_NAME,
-
-    token=os.environ["HF_TOKEN"],
-
-    device=DEVICE
-)
 
 
 # ============================================================
@@ -44,22 +27,16 @@ def retrieve(
 ):
 
     client = get_client()
+    embedding_model = get_mursit()
 
 
     # ========================================================
     # 1. QUERY EMBEDDING
     # ========================================================
 
-    query_embedding = (
-        embedding_model.encode(
-
-            query,
-
-            normalize_embeddings=True,
-
-            convert_to_numpy=True
-        )
-    )
+    query_embedding = embedding_model.encode(
+    query
+)
 
 
     # ========================================================

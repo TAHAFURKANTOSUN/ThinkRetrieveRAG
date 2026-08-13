@@ -10,7 +10,7 @@ from app.chunking.aware import (
 )
 
 from app.embeddings.mursit import (
-    MursitEmbedding
+    get_mursit
 )
 
 from app.opensearch.documents import (
@@ -35,10 +35,7 @@ class DocumentService:
             exist_ok=True
         )
 
-        self.embedding_model = (
-            MursitEmbedding()
-        )
-
+        self.embedding_model = get_mursit()
 
     def process_document(
         self,

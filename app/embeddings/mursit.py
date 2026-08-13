@@ -27,11 +27,8 @@ class MursitEmbedding:
         )
 
         self.model = SentenceTransformer(
-
             MODEL_NAME,
-
             token=os.environ["HF_TOKEN"],
-
             device=DEVICE
         )
 
@@ -44,24 +41,39 @@ class MursitEmbedding:
             self.model.device
         )
 
-
     def encode(
         self,
         texts
     ):
 
         return self.model.encode(
-
             texts,
-
             normalize_embeddings=True,
-
             convert_to_numpy=True,
-
             show_progress_bar=False
         )
 
-
     def dimension(self):
 
-        return self.model.get_sentence_embedding_dimension()
+        return (
+            self.model
+            .get_sentence_embedding_dimension()
+        )
+
+
+# ============================================================
+# SINGLETON
+# ============================================================
+
+_embedding_instance = None
+
+
+def get_mursit():
+
+    global _embedding_instance
+
+    if _embedding_instance is None:
+
+        _embedding_instance = MursitEmbedding()
+
+    return _embedding_instance
