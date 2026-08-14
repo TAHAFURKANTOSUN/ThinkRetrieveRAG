@@ -114,6 +114,33 @@ function switchPage(page) {
         });
 
 
+    if (page === "chat") {
+
+        document
+            .getElementById("chatPage")
+            .classList.add("active");
+
+        document.getElementById(
+            "pageTitle"
+        ).textContent = "Sohbet";
+
+        document.getElementById(
+            "pageDescription"
+        ).textContent =
+            "Yüklediğiniz belgeler üzerinden soru sorun.";
+
+        refreshChatWarning();
+
+        const input =
+            document.getElementById("chatInput");
+
+        if (input) {
+            input.focus();
+        }
+
+    }
+
+
     if (page === "documents") {
 
         document
@@ -489,6 +516,8 @@ startUpload.addEventListener(
 
             await loadDocuments();
 
+            await refreshChatWarning();
+
             switchPage("documents");
 
         }
@@ -631,10 +660,10 @@ function renderDocuments(documents) {
 
 
     documents.forEach(
-        document => {
+        item => {
 
             const row =
-                document.createElement(
+                globalThis.document.createElement(
                     "tr"
                 );
 
@@ -645,7 +674,7 @@ function renderDocuments(documents) {
 
                     <strong>
                         ${escapeHtml(
-                            document.name
+                            item.name
                         )}
                     </strong>
 
@@ -653,13 +682,13 @@ function renderDocuments(documents) {
 
                 <td>
                     ${escapeHtml(
-                        document.type || "-"
+                        item.type || "-"
                     )}
                 </td>
 
                 <td>
                     ${formatBytes(
-                        document.size || 0
+                        item.size || 0
                     )}
                 </td>
 
@@ -677,7 +706,7 @@ function renderDocuments(documents) {
 
                     <button
                         class="text-button"
-                        onclick="deleteDocument('${document.id}')"
+                        onclick="deleteDocument('${item.id}')"
                     >
                         Sil
                     </button>
@@ -753,39 +782,6 @@ async function deleteDocument(id) {
     }
 
 }
-async function sendMessage(message) {
-
-    const response = await fetch(
-        "/api/v1/chat",
-        {
-            method: "POST",
-
-            headers: {
-                "Content-Type":
-                    "application/json"
-            },
-
-            body: JSON.stringify({
-                message: message,
-                top_k: 5
-            })
-        }
-    );
-
-
-    if (!response.ok) {
-
-        const error =
-            await response.text();
-
-        throw new Error(error);
-    }
-
-
-    return response.json();
-}
-
-
 /* ============================================================
    HEALTH CHECK
    ============================================================ */
@@ -910,9 +906,556 @@ document.addEventListener(
     "DOMContentLoaded",
     async () => {
 
+        setupChat();
+
         await checkHealth();
 
         await loadDocuments();
 
+        await refreshChatWarning();
+
     }
 );
+
+/* ============================================================
+   CHAT
+   ============================================================ */
+
+let chatBusy = false;
+let chatAbort = null;
+let indexEmpty = false;
+
+
+function chatElements() {
+
+    return {
+
+        list:
+            document.getElementById("chatMessages"),
+
+        empty:
+            document.getElementById("chatEmpty"),
+
+        input:
+            document.getElementById("chatInput"),
+
+        send:
+            document.getElementById("chatSend"),
+
+        clear:
+            document.getElementById("chatClear"),
+
+        topK:
+            document.getElementById("topK"),
+
+        warning:
+            document.getElementById("chatWarning"),
+
+    };
+}
+
+
+/* ------------------------------------------------------------
+   Index bos mu?
+   ------------------------------------------------------------ */
+
+async function refreshChatWarning() {
+
+    const { warning } = chatElements();
+
+    if (!warning) {
+        return;
+    }
+
+    try {
+
+        const response =
+            await fetch(`${API_BASE}/api/v1/stats`);
+
+        const stats = await response.json();
+
+        indexEmpty =
+            !stats.index_exists || stats.children === 0;
+
+        warning.classList.toggle("hidden", !indexEmpty);
+
+        const chunkCount =
+            document.getElementById("chunkCount");
+
+        if (chunkCount) {
+            chunkCount.textContent =
+                stats.children ?? "-";
+        }
+
+    }
+    catch {
+
+        indexEmpty = false;
+
+        warning.classList.add("hidden");
+    }
+}
+
+
+/* ------------------------------------------------------------
+   Mesaj balonu olustur
+   ------------------------------------------------------------ */
+
+function addMessage(role, text) {
+
+    const { list, empty } = chatElements();
+
+    if (empty) {
+        empty.classList.add("hidden");
+    }
+
+    const message =
+        document.createElement("div");
+
+    message.className = `message ${role}`;
+
+    const avatar =
+        document.createElement("div");
+
+    avatar.className = "message-avatar";
+    avatar.textContent = role === "user" ? "S" : "R";
+
+    const body =
+        document.createElement("div");
+
+    body.className = "message-body";
+
+    const bubble =
+        document.createElement("div");
+
+    bubble.className = "message-bubble";
+    bubble.textContent = text || "";
+
+    body.appendChild(bubble);
+
+    message.appendChild(avatar);
+    message.appendChild(body);
+
+    list.appendChild(message);
+
+    scrollChat();
+
+    return { message, body, bubble };
+}
+
+
+function scrollChat() {
+
+    const { list } = chatElements();
+
+    list.scrollTop = list.scrollHeight;
+}
+
+
+/* ------------------------------------------------------------
+   "yaziyor" satiri
+   ------------------------------------------------------------ */
+
+function setStatus(body, text) {
+
+    let status =
+        body.querySelector(".message-status");
+
+    if (!text) {
+
+        if (status) {
+            status.remove();
+        }
+
+        return;
+    }
+
+    if (!status) {
+
+        status = document.createElement("div");
+        status.className = "message-status";
+
+        body.insertBefore(status, body.firstChild);
+    }
+
+    status.innerHTML =
+        `<span class="dots"><span></span><span></span><span></span></span>` +
+        `<span>${escapeHtml(text)}</span>`;
+
+    scrollChat();
+}
+
+
+/* ------------------------------------------------------------
+   Kaynak kartlari
+   ------------------------------------------------------------ */
+
+function renderSources(body, sources) {
+
+    if (!sources || !sources.length) {
+        return;
+    }
+
+    const details =
+        document.createElement("details");
+
+    details.className = "sources";
+
+    const summary =
+        document.createElement("summary");
+
+    summary.textContent =
+        `${sources.length} kaynak`;
+
+    details.appendChild(summary);
+
+    sources.forEach((source, index) => {
+
+        const item =
+            document.createElement("div");
+
+        item.className = "source-item";
+
+        const score =
+            source.rerank_score ?? source.score;
+
+        const tags = [];
+
+        if (source.page !== null && source.page !== undefined) {
+            tags.push(`s. ${source.page}`);
+        }
+
+        if (source.section && source.section !== "-") {
+            tags.push(source.section);
+        }
+
+        if (typeof score === "number") {
+            tags.push(score.toFixed(3));
+        }
+
+        item.innerHTML =
+            `<div class="source-head">` +
+            `<span class="source-name">` +
+            `${index + 1}. ${escapeHtml(source.document || "Bilinmeyen belge")}` +
+            `</span>` +
+            tags
+                .map(t => `<span class="source-tag">${escapeHtml(String(t))}</span>`)
+                .join("") +
+            `</div>` +
+            `<div class="source-preview">${escapeHtml(source.preview || "")}</div>`;
+
+        details.appendChild(item);
+
+    });
+
+    body.appendChild(details);
+
+    scrollChat();
+}
+
+
+/* ------------------------------------------------------------
+   Gonder
+   ------------------------------------------------------------ */
+
+async function sendChat() {
+
+    const { input, send, topK } = chatElements();
+
+    if (chatBusy) {
+
+        // akis surerken buton "durdur" gorevi goruyor
+        if (chatAbort) {
+            chatAbort.abort();
+        }
+
+        return;
+    }
+
+    const question = input.value.trim();
+
+    if (!question) {
+        return;
+    }
+
+    addMessage("user", question);
+
+    input.value = "";
+    input.style.height = "auto";
+
+    chatBusy = true;
+    send.textContent = "■";
+    send.title = "Durdur";
+
+    const { body, bubble } = addMessage("bot", "");
+
+    setStatus(body, "Bağlanılıyor...");
+
+    let answer = "";
+    let gotDelta = false;
+
+    chatAbort = new AbortController();
+
+    try {
+
+        const response = await fetch(
+            `${API_BASE}/api/v1/chat/stream`,
+            {
+                method: "POST",
+
+                headers: {
+                    "Content-Type": "application/json"
+                },
+
+                body: JSON.stringify({
+                    message: question,
+                    top_k: Number(topK.value) || 5
+                }),
+
+                signal: chatAbort.signal
+            }
+        );
+
+        if (!response.ok) {
+
+            const detail = await response.text();
+
+            throw new Error(
+                `HTTP ${response.status}: ${detail.slice(0, 300)}`
+            );
+        }
+
+        const reader =
+            response.body.getReader();
+
+        const decoder =
+            new TextDecoder("utf-8");
+
+        let buffer = "";
+
+        while (true) {
+
+            const { done, value } =
+                await reader.read();
+
+            if (done) {
+                break;
+            }
+
+            buffer += decoder.decode(value, { stream: true });
+
+            const lines = buffer.split("\n");
+
+            // son parca yarim kalmis olabilir
+            buffer = lines.pop();
+
+            for (const line of lines) {
+
+                if (!line.startsWith("data:")) {
+                    continue;
+                }
+
+                const raw = line.slice(5).trim();
+
+                if (raw === "[DONE]") {
+                    continue;
+                }
+
+                let event;
+
+                try {
+                    event = JSON.parse(raw);
+                }
+                catch {
+                    continue;
+                }
+
+                if (event.type === "status") {
+
+                    setStatus(body, event.message);
+
+                }
+                else if (event.type === "sources") {
+
+                    renderSources(body, event.sources);
+
+                }
+                else if (event.type === "delta") {
+
+                    if (!gotDelta) {
+                        gotDelta = true;
+                        setStatus(body, "");
+                    }
+
+                    answer += event.content;
+
+                    bubble.innerHTML =
+                        escapeHtml(answer) +
+                        '<span class="caret">▌</span>';
+
+                    scrollChat();
+
+                }
+                else if (event.type === "done") {
+
+                    if (event.meta && event.meta.cleaned_answer) {
+                        answer = event.meta.cleaned_answer;
+                    }
+
+                    bubble.textContent = answer;
+
+                    setStatus(body, "");
+
+                    if (event.meta && event.meta.first_token_seconds) {
+
+                        const meta =
+                            document.createElement("div");
+
+                        meta.className = "message-status";
+
+                        meta.textContent =
+                            `İlk token ${event.meta.first_token_seconds} sn · ` +
+                            `toplam ${event.meta.total_seconds} sn`;
+
+                        body.appendChild(meta);
+                    }
+
+                }
+                else if (event.type === "error") {
+
+                    throw new Error(event.message);
+
+                }
+            }
+        }
+
+        // stream deltasiz bitti
+        if (!answer) {
+
+            bubble.textContent =
+                "Model boş cevap döndü.";
+        }
+
+    }
+    catch (error) {
+
+        setStatus(body, "");
+
+        if (error.name === "AbortError") {
+
+            bubble.textContent =
+                answer
+                    ? answer + "\n\n[durduruldu]"
+                    : "[durduruldu]";
+
+        }
+        else {
+
+            console.error(error);
+
+            if (body.parentElement) {
+                body.parentElement.classList.add("error");
+            }
+
+            bubble.textContent =
+                "Hata: " + (error.message || String(error));
+        }
+
+    }
+    finally {
+
+        chatBusy = false;
+        chatAbort = null;
+
+        const { send: sendButton, input: inputElement } =
+            chatElements();
+
+        sendButton.textContent = "➤";
+        sendButton.title = "Gönder";
+
+        inputElement.focus();
+
+        scrollChat();
+    }
+}
+
+
+/* ------------------------------------------------------------
+   Kurulum
+   ------------------------------------------------------------ */
+
+function setupChat() {
+
+    const { input, send, clear } = chatElements();
+
+    if (!input) {
+        return;
+    }
+
+    send.addEventListener("click", sendChat);
+
+    input.addEventListener("keydown", event => {
+
+        if (event.key === "Enter" && !event.shiftKey) {
+
+            event.preventDefault();
+
+            sendChat();
+        }
+
+    });
+
+    // otomatik yukseklik
+    input.addEventListener("input", () => {
+
+        input.style.height = "auto";
+
+        input.style.height =
+            Math.min(input.scrollHeight, 180) + "px";
+
+    });
+
+    clear.addEventListener("click", () => {
+
+        if (chatBusy && chatAbort) {
+            chatAbort.abort();
+        }
+
+        const { list, empty } = chatElements();
+
+        list
+            .querySelectorAll(".message")
+            .forEach(node => node.remove());
+
+        if (empty) {
+            empty.classList.remove("hidden");
+        }
+
+    });
+
+    document
+        .querySelectorAll(".suggestion")
+        .forEach(button => {
+
+            button.addEventListener("click", () => {
+
+                input.value = button.textContent.trim();
+
+                sendChat();
+
+            });
+
+        });
+
+    document
+        .querySelectorAll('.link-button[data-page]')
+        .forEach(button => {
+
+            button.addEventListener("click", () => {
+
+                switchPage(button.dataset.page);
+
+            });
+
+        });
+}

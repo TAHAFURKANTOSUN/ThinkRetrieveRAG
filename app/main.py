@@ -1,5 +1,7 @@
+import json
 import os
 import shutil
+
 from pydantic import BaseModel
 
 from pathlib import Path
@@ -12,6 +14,7 @@ from fastapi import (
 )
 
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from dotenv import load_dotenv
@@ -30,7 +33,12 @@ from app.retrieval import retrieve
 
 # Streaming client. Eski app.t1_client stream/thinking alanlarini
 # hic gondermiyordu ve max_tokens'i 1024'e sabitliyordu.
-from app.t1_client_streaming import chat_with_t1, T1Error
+from app.t1_client_streaming import (
+    chat_with_t1,
+    stream_chat_with_t1,
+    clean_response,
+    T1Error,
+)
 
 from app.documents.service import (
     DocumentService
@@ -71,6 +79,32 @@ if CORS_ORIGINS:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+
+# ============================================================
+# STATIK DOSYA ONBELLEGI
+# ============================================================
+# Tarayici app.js / style.css'in eski kopyasini tutunca
+# HTML yenilense bile sohbet dinleyicileri yuklenmiyor ve
+# "buton calismiyor" gibi gorunuyor. Gelistirme sirasinda
+# statik dosyalari hic cache'leme.
+
+@app.middleware("http")
+async def no_store_for_assets(request, call_next):
+
+    response = await call_next(request)
+
+    path = request.url.path
+
+    if path == "/" or path.endswith((".html", ".js", ".css")):
+
+        response.headers["Cache-Control"] = (
+            "no-store, no-cache, must-revalidate"
+        )
+
+        response.headers["Pragma"] = "no-cache"
+
+    return response
 
 
 UPLOAD_DIR = Path(
@@ -119,9 +153,39 @@ class ChatResponse(BaseModel):
 
     sources: list
 
+# ============================================================
+# CONTEXT LIMITLERI
+# ============================================================
+# Kaggle'daki prefill logits tensoru context uzunluguyla
+# dogru orantili buyuyor (uzunluk x vocab x 2 byte) ve
+# 2x T4'te OOM'un bir numarali sebebi bu.
+#
+#   aware.py PARENT_MAX_CHARS = 3500
+#   top_k = 5  ->  ~17.500 karakter  ->  ~6.000 token
+#   6.000 x 128.256 x 2 byte = ~1.5 GiB sadece logits icin
+#
+# Karakter basina ~2.9 token (Turkce) varsayimiyla
+# 9.000 karakter ~ 3.100 token; sistem promptu ve soru ile
+# birlikte Kaggle tarafindaki 4.000 token limitinin altinda.
+
+MAX_PARENTS = int(
+    os.getenv("MAX_PARENTS", "4")
+)
+
+MAX_CONTEXT_CHARS = int(
+    os.getenv("MAX_CONTEXT_CHARS", "9000")
+)
+
+
 def build_context(parents):
 
     context_parts = []
+
+    used_chars = 0
+
+    # parents zaten rerank sirasinda; bastan kesince
+    # en alakali olanlar kaliyor
+    parents = parents[:MAX_PARENTS]
 
     for index, parent in enumerate(
         parents,
@@ -149,6 +213,22 @@ def build_context(parents):
         )
 
 
+        # Karakter butcesi dolduysa dur
+        kalan = MAX_CONTEXT_CHARS - used_chars
+
+        if kalan <= 200:
+            print(
+                f"Context limiti doldu, {len(parents) - index + 1} "
+                "parent atlandi."
+            )
+            break
+
+        if len(text) > kalan:
+            text = text[:kalan].rsplit(" ", 1)[0] + " [...]"
+
+        used_chars += len(text)
+
+
         context_parts.append(
 
             f"""
@@ -169,81 +249,7 @@ Bölüm: {section}
         context_parts
     )
 
-@app.post(
-    "/api/v1/chat",
-    response_model=ChatResponse
-)
-def chat(
-    request: ChatRequest
-):
-
-    query = request.message.strip()
-
-
-    if not query:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Mesaj boş olamaz."
-        )
-
-
-    # ========================================================
-    # 1. RETRIEVAL
-    # ========================================================
-
-    retrieval = retrieve(
-
-        query=query,
-
-        top_k=request.top_k
-
-    )
-
-
-    children = retrieval[
-        "children"
-    ]
-
-    parents = retrieval[
-        "parents"
-    ]
-
-
-    # ========================================================
-    # 2. CONTEXT
-    # ========================================================
-
-    context = build_context(
-        parents
-    )
-
-
-    # ========================================================
-    # 3. NO RETRIEVAL
-    # ========================================================
-
-    if not parents:
-
-        return ChatResponse(
-
-            answer=(
-                "Yüklenen belgelerde "
-                "bu soruyu cevaplayacak "
-                "yeterli bilgi bulunamadı."
-            ),
-
-            sources=[]
-
-        )
-
-
-    # ========================================================
-    # 4. SYSTEM PROMPT
-    # ========================================================
-
-    system_prompt = """
-
+SYSTEM_PROMPT = """
 Sen Türkçe çalışan bir kurumsal RAG chatbotusun.
 
 Kullanıcı sorularını yalnızca sana verilen
@@ -260,16 +266,18 @@ Kurallar:
 6. Cevabı anlaşılır ve doğrudan ver.
 7. Kaynaklarda bulunan sayfa ve belge bilgilerini
    gerektiğinde belirt.
-
 """
 
 
-    # ========================================================
-    # 5. USER PROMPT
-    # ========================================================
+NO_CONTEXT_ANSWER = (
+    "Yüklenen belgelerde bu soruyu cevaplayacak "
+    "yeterli bilgi bulunamadı."
+)
 
-    user_prompt = f"""
 
+def build_user_prompt(context, query):
+
+    return f"""
 Aşağıdaki belgelerden elde edilen context'i kullanarak
 kullanıcının sorusunu cevapla.
 
@@ -287,37 +295,123 @@ Cevabını Türkçe ver.
 """
 
 
-    # ========================================================
-    # 6. T1
-    # ========================================================
+def build_sources(children):
+
+    sources = []
+
+    for child in children:
+
+        source = child["_source"]
+
+        sources.append({
+
+            "document":
+                source.get("document_name"),
+
+            "page":
+                source.get("page"),
+
+            "section":
+                source.get("section"),
+
+            "chunk_id":
+                source.get("chunk_id"),
+
+            "parent_id":
+                source.get("parent_id"),
+
+            "score":
+                child.get("_score"),
+
+            "rerank_score":
+                child.get("_rerank_score"),
+
+            "preview":
+                (source.get("text") or "")[:300],
+
+        })
+
+    return sources
+
+
+def prepare_query(message, top_k):
+    """Retrieval + prompt hazirligi.
+
+    /api/v1/chat ve /api/v1/chat/stream ayni yolu kullansin diye
+    ortak fonksiyona alindi.
+
+    Doner: (messages, sources, parents)
+    parents bossa messages None olur.
+    """
+
+    retrieval = retrieve(
+        query=message,
+        top_k=top_k
+    )
+
+    children = retrieval["children"]
+    parents = retrieval["parents"]
+
+    sources = build_sources(children)
+
+    if not parents:
+        return None, sources, parents
+
+    context = build_context(parents)
+
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": build_user_prompt(context, message)},
+    ]
+
+    return messages, sources, parents
+
+
+def clean_message(message):
+
+    query = (message or "").strip()
+
+    if not query:
+        raise HTTPException(
+            status_code=400,
+            detail="Mesaj boş olamaz."
+        )
+
+    return query
+
+
+# ============================================================
+# CHAT (blocking)
+# ============================================================
+
+@app.post(
+    "/api/v1/chat",
+    response_model=ChatResponse
+)
+def chat(
+    request: ChatRequest
+):
+
+    query = clean_message(request.message)
+
+    messages, sources, parents = prepare_query(
+        query,
+        request.top_k
+    )
+
+    if messages is None:
+
+        return ChatResponse(
+            answer=NO_CONTEXT_ANSWER,
+            sources=[]
+        )
 
     # max_tokens verilmiyor -> .env icindeki T1_MAX_TOKENS gecerli
     try:
 
         t1_result = chat_with_t1(
-
-            messages=[
-
-                {
-                    "role":
-                        "system",
-
-                    "content":
-                        system_prompt
-                },
-
-                {
-                    "role":
-                        "user",
-
-                    "content":
-                        user_prompt
-                }
-
-            ],
-
+            messages=messages,
             temperature=0.2,
-
         )
 
     except T1Error as exc:
@@ -327,68 +421,137 @@ Cevabını Türkçe ver.
             detail=str(exc)
         )
 
-
-    answer = t1_result[
-        "content"
-    ]
-
-
-    # ========================================================
-    # 7. SOURCES
-    # ========================================================
-
-    sources = []
+    return ChatResponse(
+        answer=t1_result["content"],
+        sources=sources
+    )
 
 
-    for child in children:
+# ============================================================
+# CHAT (streaming / SSE)
+# ============================================================
+# Arayuzun cevabi token token gostermesi icin.
+# Olay tipleri:
+#   {"type":"status",  "message": "..."}
+#   {"type":"sources", "sources": [...]}
+#   {"type":"delta",   "content": "..."}
+#   {"type":"done",    "meta": {...}}
+#   {"type":"error",   "message": "..."}
+# ve son satir: data: [DONE]
 
-        source = child[
-            "_source"
-        ]
+def _sse(payload):
+    return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 
 
-        sources.append({
+def chat_event_stream(query, top_k):
 
-            "document":
-                source.get(
-                    "document_name"
-                ),
+    try:
 
-            "page":
-                source.get(
-                    "page"
-                ),
-
-            "section":
-                source.get(
-                    "section"
-                ),
-
-            "chunk_id":
-                source.get(
-                    "chunk_id"
-                ),
-
-            "parent_id":
-                source.get(
-                    "parent_id"
-                ),
-
-            "score":
-                child.get(
-                    "_score"
-                )
-
+        yield _sse({
+            "type": "status",
+            "message": "Belgeler aranıyor..."
         })
 
+        messages, sources, parents = prepare_query(query, top_k)
 
-    return ChatResponse(
+        yield _sse({
+            "type": "sources",
+            "sources": sources
+        })
 
-        answer=answer,
+        if messages is None:
 
-        sources=sources
+            yield _sse({
+                "type": "delta",
+                "content": NO_CONTEXT_ANSWER
+            })
 
+            yield _sse({
+                "type": "done",
+                "meta": {"no_context": True}
+            })
+
+            yield "data: [DONE]\n\n"
+            return
+
+        yield _sse({
+            "type": "status",
+            "message": f"{len(parents)} bölüm bulundu, cevap yazılıyor..."
+        })
+
+        buffer = []
+
+        for kind, payload in stream_chat_with_t1(
+            messages=messages,
+            temperature=0.2,
+        ):
+
+            if kind == "delta":
+
+                buffer.append(payload)
+
+                yield _sse({
+                    "type": "delta",
+                    "content": payload
+                })
+
+            elif kind == "done":
+
+                # <think> bloklari akis sirasinda ayiklanamiyor;
+                # sonunda temiz metni gonderip arayuzun kendini
+                # duzeltmesini sagliyoruz.
+                raw = "".join(buffer)
+                cleaned = clean_response(raw)
+
+                meta = dict(payload)
+
+                if cleaned != raw:
+                    meta["cleaned_answer"] = cleaned
+
+                yield _sse({
+                    "type": "done",
+                    "meta": meta
+                })
+
+        yield "data: [DONE]\n\n"
+
+    except T1Error as exc:
+
+        yield _sse({"type": "error", "message": str(exc)})
+        yield "data: [DONE]\n\n"
+
+    except Exception as exc:  # noqa: BLE001
+
+        print("Chat stream error:", repr(exc))
+
+        yield _sse({
+            "type": "error",
+            "message": f"Beklenmeyen hata: {exc!r}"
+        })
+
+        yield "data: [DONE]\n\n"
+
+
+@app.post("/api/v1/chat/stream")
+def chat_stream(
+    request: ChatRequest
+):
+
+    query = clean_message(request.message)
+
+    return StreamingResponse(
+
+        chat_event_stream(query, request.top_k),
+
+        media_type="text/event-stream",
+
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
+
 
 # ============================================================
 # UPLOAD
@@ -556,6 +719,68 @@ def list_documents():
             status_code=500,
             detail="Belge listesi alinamadi."
         )
+
+
+# ============================================================
+# STATS
+# ============================================================
+
+@app.get("/api/v1/stats")
+def stats():
+    """Arayuzdeki sayaclar icin."""
+
+    from app.opensearch.client import (
+        get_client,
+        OPENSEARCH_INDEX
+    )
+
+    try:
+
+        client = get_client()
+
+        if not client.indices.exists(index=OPENSEARCH_INDEX):
+
+            return {
+                "index_exists": False,
+                "documents": 0,
+                "children": 0,
+                "parents": 0,
+            }
+
+        def count(chunk_type=None):
+
+            body = None
+
+            if chunk_type:
+                body = {
+                    "query": {
+                        "term": {"chunk_type": chunk_type}
+                    }
+                }
+
+            return client.count(
+                index=OPENSEARCH_INDEX,
+                body=body
+            )["count"]
+
+        return {
+            "index_exists": True,
+            "documents": len(get_documents()),
+            "children": count("child"),
+            "parents": count("parent"),
+        }
+
+    except Exception as e:
+
+        print("Stats error:", repr(e))
+
+        return {
+            "index_exists": False,
+            "documents": 0,
+            "children": 0,
+            "parents": 0,
+            "error": "OpenSearch'e ulaşılamıyor.",
+        }
 
 
 # ============================================================

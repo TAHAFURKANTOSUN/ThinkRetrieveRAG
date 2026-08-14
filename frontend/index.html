@@ -14,7 +14,7 @@
 
     <link
         rel="stylesheet"
-        href="style.css"
+        href="style.css?v=3"
     >
 
 </head>
@@ -46,6 +46,14 @@
 
             <button
                 class="nav-item active"
+                data-page="chat"
+            >
+                <span>💬</span>
+                Sohbet
+            </button>
+
+            <button
+                class="nav-item"
                 data-page="documents"
             >
                 <span>📄</span>
@@ -95,11 +103,11 @@
             <div>
 
                 <h2 id="pageTitle">
-                    Belgeler
+                    Sohbet
                 </h2>
 
                 <p id="pageDescription">
-                    RAG sistemindeki belgeleri yönetin.
+                    Yüklediğiniz belgeler üzerinden soru sorun.
                 </p>
 
             </div>
@@ -124,11 +132,133 @@
         <section class="content">
 
 
+
+            <!-- CHAT PAGE -->
+
+            <div
+                id="chatPage"
+                class="page active"
+            >
+
+                <div class="chat-shell">
+
+                    <div
+                        id="chatMessages"
+                        class="chat-messages"
+                    >
+
+                        <div
+                            id="chatEmpty"
+                            class="chat-empty"
+                        >
+
+                            <div class="chat-empty-icon">
+                                💬
+                            </div>
+
+                            <h3>
+                                Belgelerinize soru sorun
+                            </h3>
+
+                            <p>
+                                Cevaplar yalnızca yüklediğiniz
+                                belgelerden üretilir ve kaynak
+                                gösterilir.
+                            </p>
+
+                            <div
+                                id="chatSuggestions"
+                                class="chat-suggestions"
+                            >
+
+                                <button class="suggestion">
+                                    Bu belgeler ne hakkında?
+                                </button>
+
+                                <button class="suggestion">
+                                    Ana başlıkları özetle.
+                                </button>
+
+                                <button class="suggestion">
+                                    En önemli üç bulgu nedir?
+                                </button>
+
+                            </div>
+
+                        </div>
+
+                    </div>
+
+
+                    <div class="chat-composer">
+
+                        <div
+                            id="chatWarning"
+                            class="chat-warning hidden"
+                        >
+                            Index'te belge yok. Önce
+                            <button
+                                class="link-button"
+                                data-page="upload"
+                            >belge yükleyin</button>.
+                        </div>
+
+                        <div class="composer-row">
+
+                            <textarea
+                                id="chatInput"
+                                rows="1"
+                                placeholder="Sorunuzu yazın... (Enter ile gönder, Shift+Enter yeni satır)"
+                            ></textarea>
+
+                            <button
+                                id="chatSend"
+                                class="send-button"
+                                title="Gönder"
+                            >
+                                ➤
+                            </button>
+
+                        </div>
+
+
+                        <div class="composer-meta">
+
+                            <label
+                                class="topk"
+                                title="Reranker'dan kaç parça alınacak"
+                            >
+                                Kaynak sayısı
+
+                                <select id="topK">
+                                    <option>3</option>
+                                    <option selected>5</option>
+                                    <option>8</option>
+                                    <option>10</option>
+                                </select>
+                            </label>
+
+                            <button
+                                id="chatClear"
+                                class="text-button"
+                            >
+                                Sohbeti temizle
+                            </button>
+
+                        </div>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+
             <!-- DOCUMENTS PAGE -->
 
             <div
                 id="documentsPage"
-                class="page active"
+                class="page"
             >
 
                 <div class="stats">
@@ -397,7 +527,7 @@
 </div>
 
 
-<script src="app.js"></script>
+<script src="app.js?v=3"></script>
 
 </body>
 

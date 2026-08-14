@@ -395,3 +395,95 @@ def chat_with_t1(
             time.sleep(2 * (attempt + 1))
 
     raise last_error
+
+
+# ============================================================
+# TOKEN TOKEN AKIS (arayuz icin)
+# ============================================================
+
+def stream_chat_with_t1(
+    messages,
+    temperature=0.2,
+    max_tokens=None,
+):
+    """chat_with_t1'in generator hali.
+
+    chat_with_t1() tum cevabi biriktirip tek parca donuyor;
+    bu fonksiyon token'lari geldikce yield ediyor. Arayuzde
+    cevabin kelime kelime akmasi icin kullaniliyor.
+
+    Uretilen degerler:
+        ("delta", "metin parcasi")
+        ("done",  {"finish_reason": ..., "first_token_seconds": ...})
+
+    <think> bloklari akis sirasinda ayiklanamaz (bloklarin
+    kapandigini ancak sonunda anlariz), bu yuzden T1_THINKING
+    acikken blok icerigi de akar. Varsayilan zaten kapali.
+    """
+
+    if not T1_API_URL:
+        raise T1Error(".env icinde T1_API_URL tanimli degil.")
+
+    url = f"{T1_API_URL}/v1/chat/completions"
+
+    payload = _build_payload(
+        messages,
+        temperature,
+        max_tokens,
+        True,          # stream
+    )
+
+    started = time.time()
+    first_token_at = None
+    finish_reason = None
+    produced = False
+
+    with _session.post(
+        url,
+        headers=_headers(),
+        json=payload,
+        stream=True,
+        timeout=T1_TIMEOUT,
+    ) as response:
+
+        if response.status_code != 200:
+            raise T1Error(_explain(response))
+
+        for event in _iter_sse(response):
+
+            if "error" in event:
+                raise T1Error(
+                    f"T1 inference hatasi: {event['error']}"
+                )
+
+            choices = event.get("choices") or []
+
+            if not choices:
+                continue
+
+            piece = (choices[0].get("delta") or {}).get("content") or ""
+
+            if piece:
+
+                if first_token_at is None:
+                    first_token_at = time.time() - started
+
+                produced = True
+
+                yield "delta", piece
+
+            if choices[0].get("finish_reason"):
+                finish_reason = choices[0]["finish_reason"]
+
+    if not produced:
+        raise T1Error("T1 bos cevap dondu.")
+
+    yield "done", {
+        "finish_reason": finish_reason,
+        "first_token_seconds": (
+            round(first_token_at, 2)
+            if first_token_at is not None
+            else None
+        ),
+        "total_seconds": round(time.time() - started, 2),
+    }
