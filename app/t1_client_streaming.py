@@ -1,11 +1,14 @@
 """
-T1 client - Cloudflare tunnel uzerinden streaming.
+T1 client - ngrok tunnel uzerinden streaming.
 
 Neden streaming:
-Cloudflare quick tunnel (trycloudflare.com) origin'den ilk response
-byte'ini 100 saniye icinde bekler. Gelmezse HTTP 524 doner.
-T4 x2 uzerinde 8B model + max_tokens=1024 bu sureyi rahatlikla asiyor.
-Streaming'de ilk byte aninda gittigi icin 524 olusmuyor.
+ngrok'ta Cloudflare'deki 100 saniyelik origin timeout (524) yok.
+Streaming yine de gerekli:
+
+1. Ilk token saniyeler icinde geliyor -> kullanilabilir UX.
+2. Uzun uretimlerde istemci read-timeout'u tetiklenmiyor;
+   read timeout "iki chunk arasi" limite donusuyor.
+3. Istemci koparsa sunucu tarafi uretimi toparlayabiliyor.
 """
 
 import json
@@ -55,8 +58,10 @@ T1_RETRIES = int(
 )
 
 
-# Tunnel/edge kaynakli gecici hatalar
-RETRY_STATUS = {502, 503, 504, 520, 521, 522, 523, 524, 526, 530}
+# Tunnel/edge kaynakli gecici hatalar.
+# ngrok'ta 404 = "tunnel kapali" (ERR_NGROK_3200) demek, bu yuzden
+# retry edilebilir listede: Kaggle hucresi yeniden calisiyor olabilir.
+RETRY_STATUS = {404, 429, 500, 502, 503, 504}
 
 
 _session = requests.Session()
@@ -64,12 +69,23 @@ _session = requests.Session()
 _session.headers.update({
     "Content-Type": "application/json",
     "Accept": "text/event-stream, application/json",
+    # Standart disi User-Agent + skip header: ngrok free plandaki
+    # tarayici uyari sayfasini (interstitial) atlar.
     "User-Agent": "rag-system/1.0",
+    "ngrok-skip-browser-warning": "true",
 })
 
 
 class T1Error(RuntimeError):
     pass
+
+
+class T1StreamInterrupted(T1Error):
+    """Stream yarida koptu ama elde kismi cevap var."""
+
+    def __init__(self, message, partial=""):
+        super().__init__(message)
+        self.partial = partial
 
 
 def clean_response(text: str) -> str:
@@ -115,27 +131,46 @@ def _build_payload(messages, temperature, max_tokens, stream):
 
 
 def _explain(response) -> str:
-    """Cloudflare HTML hata sayfalarini okunabilir mesaja cevirir."""
+    """ngrok edge hatalarini okunabilir mesaja cevirir."""
 
     body = (response.text or "")[:400].replace("\n", " ")
 
     hints = {
-        524: (
-            "Cloudflare origin timeout. Model 100 saniye icinde ilk "
-            "byte'i gonderemedi. T1_STREAM=true olmali ve Kaggle "
-            "tarafindaki API streaming destekliyor olmali."
-        ),
-        502: "Tunnel ayakta ama Kaggle'daki uvicorn cevap vermiyor.",
-        530: "Tunnel dusmus. Kaggle'da cloudflared hucresini tekrar calistir.",
-        1033: "Tunnel kaydi bulunamadi. Yeni tunnel ac ve T1_API_URL'i guncelle.",
         401: (
-            "API key uyusmuyor. Kaggle'daki T1_API_KEY ile .env'deki "
-            "T1_API_KEY ayni olmali."
+            "API key uyusmuyor. Kaggle notebook'undaki T1_API_KEY ile "
+            ".env icindeki T1_API_KEY birebir ayni olmali."
         ),
-        404: "Endpoint yok. T1_API_URL sonunda /v1/... olmamali.",
+        402: (
+            "ngrok kotasi doldu (free plan: 1 GB/ay trafik, "
+            "20.000 HTTP istek/ay)."
+        ),
+        404: (
+            "ngrok tuneli kapali (ERR_NGROK_3200) ya da yol yanlis. "
+            "Kaggle'da tunnel hucresini tekrar calistir ve "
+            "T1_API_URL'i guncelle. URL sonunda /v1/... OLMAMALI. "
+            "Static domain kullanirsan bu URL bir daha degismez."
+        ),
+        429: (
+            "ngrok rate limit. Kisa bir sure bekleyip tekrar dene."
+        ),
+        502: (
+            "Tunnel ayakta ama Kaggle'daki uvicorn cevap vermiyor. "
+            "Notebook'ta server hucresi hala calisiyor mu kontrol et."
+        ),
+        503: (
+            "Sunucu mesgul ya da GPU bellegi doldu (OOM). "
+            "max_tokens'i dusur."
+        ),
+        504: (
+            "Upstream timeout. Kaggle session'i dusmus olabilir."
+        ),
     }
 
     hint = hints.get(response.status_code, "")
+
+    # ngrok kendi hata kodunu govdeye yaziyor
+    if "ERR_NGROK_" in body:
+        hint = f"{hint} (ngrok hata kodu govdede)".strip()
 
     return f"HTTP {response.status_code}. {hint} Govde: {body}"
 
@@ -185,29 +220,44 @@ def _stream_once(url, payload, timeout):
         first_token_at = None
         started = time.time()
 
-        for event in _iter_sse(response):
+        try:
 
-            if "error" in event:
-                raise T1Error(
-                    f"T1 inference hatasi: {event['error']}"
-                )
+            for event in _iter_sse(response):
 
-            choices = event.get("choices") or []
+                if "error" in event:
+                    raise T1Error(
+                        f"T1 inference hatasi: {event['error']}"
+                    )
 
-            if not choices:
-                continue
+                choices = event.get("choices") or []
 
-            delta = choices[0].get("delta") or {}
+                if not choices:
+                    continue
 
-            piece = delta.get("content") or ""
+                delta = choices[0].get("delta") or {}
 
-            if piece:
-                if first_token_at is None:
-                    first_token_at = time.time() - started
-                chunks.append(piece)
+                piece = delta.get("content") or ""
 
-            if choices[0].get("finish_reason"):
-                finish_reason = choices[0]["finish_reason"]
+                if piece:
+                    if first_token_at is None:
+                        first_token_at = time.time() - started
+                    chunks.append(piece)
+
+                if choices[0].get("finish_reason"):
+                    finish_reason = choices[0]["finish_reason"]
+
+        except (
+            requests.exceptions.ChunkedEncodingError,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.ReadTimeout,
+        ) as exc:
+
+            # Baglanti yarida koptu. Elde token varsa onu geri ver;
+            # bastan uretmek kullaniciyi iki kat bekletiyor.
+            raise T1StreamInterrupted(
+                f"Stream yarida koptu: {exc!r}",
+                partial="".join(chunks),
+            ) from exc
 
         content = "".join(chunks)
 
@@ -295,6 +345,29 @@ def chat_with_t1(
             result.setdefault("raw", {})
 
             return result
+
+        except T1StreamInterrupted as exc:
+
+            partial = clean_response(exc.partial)
+
+            # Anlamli bir cevap uretilmisse bastan uretme
+            if len(partial) >= 200:
+
+                print(
+                    "UYARI: stream yarida koptu, "
+                    f"{len(partial)} karakterlik kismi cevap dondu."
+                )
+
+                return {
+                    "content": partial,
+                    "finish_reason": "length",
+                    "first_token_seconds": None,
+                    "total_seconds": None,
+                    "raw": {},
+                    "truncated": True,
+                }
+
+            last_error = T1Error(str(exc))
 
         except (
             requests.exceptions.ConnectionError,

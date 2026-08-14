@@ -119,11 +119,13 @@ def retrieve(
 
 
     child_hits = response["hits"]["hits"]
+
+    # top_k artik cagirandan geliyor (eskiden sabit 5 idi)
     child_hits = rerank(
-    query=query,
-    hits=child_hits,
-    top_k=5
-)
+        query=query,
+        hits=child_hits,
+        top_k=top_k
+    )
 
 
     # ========================================================
@@ -218,12 +220,33 @@ def retrieve(
         )
 
 
-        parents = [
+        # ====================================================
+        # ONEMLI: "terms" bir filter, tum dokumanlar ayni
+        # constant score aliyor -> donus sirasi rastgele.
+        # Rerank sirasini korumak icin parent_ids sirasina
+        # gore yeniden diziyoruz. Aksi halde build_context()
+        # [KAYNAK 1]'i en alakali parent'a vermiyor.
+        # ====================================================
 
-            hit["_source"]
+        by_chunk_id = {
+
+            hit["_source"]["chunk_id"]: hit["_source"]
 
             for hit in
             parent_response["hits"]["hits"]
+
+            if hit["_source"].get("chunk_id")
+
+        }
+
+
+        parents = [
+
+            by_chunk_id[parent_id]
+
+            for parent_id in parent_ids
+
+            if parent_id in by_chunk_id
 
         ]
 

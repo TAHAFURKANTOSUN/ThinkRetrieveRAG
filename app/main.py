@@ -2,9 +2,6 @@ import os
 import shutil
 from pydantic import BaseModel
 
-from app.retrieval import retrieve
-
-from app.t1_client import chat_with_t1
 from pathlib import Path
 
 from fastapi import (
@@ -14,7 +11,26 @@ from fastapi import (
     HTTPException
 )
 
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
 from dotenv import load_dotenv
+
+
+# ============================================================
+# ONEMLI: load_dotenv() app.* importlarindan ONCE calismali.
+# app.reranker_client ve app.create_index modul seviyesinde
+# environment okuyor.
+# ============================================================
+
+load_dotenv()
+
+
+from app.retrieval import retrieve
+
+# Streaming client. Eski app.t1_client stream/thinking alanlarini
+# hic gondermiyordu ve max_tokens'i 1024'e sabitliyordu.
+from app.t1_client_streaming import chat_with_t1, T1Error
 
 from app.documents.service import (
     DocumentService
@@ -26,13 +42,35 @@ from app.opensearch.documents import (
 )
 
 
-load_dotenv()
-
-
 app = FastAPI(
     title="RAG Document API",
-    version="1.0.0"
+    version="1.1.0"
 )
+
+
+# ============================================================
+# CORS
+# ============================================================
+# frontend/ ayri bir portta servis ediliyorsa .env icine
+# CORS_ORIGINS=http://localhost:5500,http://127.0.0.1:5500
+# yaz. Bos birakirsan sadece asagidaki static mount calisir.
+
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
+
+if CORS_ORIGINS:
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 UPLOAD_DIR = Path(
@@ -253,33 +291,41 @@ Cevabını Türkçe ver.
     # 6. T1
     # ========================================================
 
-    t1_result = chat_with_t1(
+    # max_tokens verilmiyor -> .env icindeki T1_MAX_TOKENS gecerli
+    try:
 
-        messages=[
+        t1_result = chat_with_t1(
 
-            {
-                "role":
-                    "system",
+            messages=[
 
-                "content":
-                    system_prompt
-            },
+                {
+                    "role":
+                        "system",
 
-            {
-                "role":
-                    "user",
+                    "content":
+                        system_prompt
+                },
 
-                "content":
-                    user_prompt
-            }
+                {
+                    "role":
+                        "user",
 
-        ],
+                    "content":
+                        user_prompt
+                }
 
-        temperature=0.2,
+            ],
 
-        max_tokens=1024
+            temperature=0.2,
 
-    )
+        )
+
+    except T1Error as exc:
+
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc)
+        )
 
 
     answer = t1_result[
@@ -351,9 +397,14 @@ Cevabını Türkçe ver.
 @app.post(
     "/api/v1/documents/upload"
 )
-async def upload_document(
+def upload_document(
     file: UploadFile = File(...)
 ):
+    # ONEMLI: 'async def' DEGIL.
+    # process_document() senkron ve GPU'da embedding uretiyor.
+    # async def icinde cagrilirsa event loop blokleniyor ve
+    # yukleme suresince /health dahil tum endpoint'ler donuyor.
+    # Senkron 'def' -> FastAPI otomatik threadpool'a atiyor.
 
     if not file.filename:
 
@@ -462,7 +513,8 @@ async def upload_document(
 
             status_code=500,
 
-            detail=str(e)
+            # Tam hata log'a gitti; govdeye kirpilmis hali
+            detail=str(e)[:300]
         )
 
 
@@ -498,9 +550,11 @@ def list_documents():
 
     except Exception as e:
 
+        print("List documents error:", repr(e))
+
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="Belge listesi alinamadi."
         )
 
 
@@ -543,7 +597,47 @@ def remove_document(
 
     except Exception as e:
 
+        print("Delete document error:", repr(e))
+
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="Belge silinemedi."
         )
+
+
+# ============================================================
+# FRONTEND (static)
+# ============================================================
+# ONEMLI: Bu mount dosyanin EN SONUNDA olmali. "/" yolunu
+# kapsadigi icin daha once tanimlanmayan her route'u yutar.
+#
+# frontend/app.js icinde API_BASE = "" (goreli URL) oldugu icin
+# frontend'in API ile ayni origin'den servis edilmesi sart.
+# Bu mount olmadan index.html'i dosyadan acinca fetch("/api/...")
+# file:///api/... adresine gidiyor ve calismiyor.
+
+FRONTEND_DIR = (
+    Path(__file__).resolve().parent.parent
+    / "frontend"
+)
+
+
+if FRONTEND_DIR.is_dir():
+
+    app.mount(
+        "/",
+        StaticFiles(
+            directory=str(FRONTEND_DIR),
+            html=True
+        ),
+        name="frontend",
+    )
+
+    print("Frontend mounted:", FRONTEND_DIR)
+
+else:
+
+    print(
+        "UYARI: frontend/ klasoru bulunamadi:",
+        FRONTEND_DIR
+    )

@@ -14,7 +14,8 @@ from app.embeddings.mursit import (
 )
 
 from app.opensearch.documents import (
-    index_document
+    bulk_index_documents,
+    refresh_index
 )
 
 
@@ -106,25 +107,25 @@ class DocumentService:
         )
 
 
+        file_type = (
+            Path(
+                original_name
+            ).suffix.lower()
+        )
+
+
         # ====================================================
-        # 3. PARENT INDEXING
+        # 3. PARENT INDEXING (bulk)
         # ====================================================
 
         for parent in parents:
 
-            parent["file_type"] = (
-                Path(
-                    original_name
-                ).suffix.lower()
-            )
+            parent["file_type"] = file_type
 
-            parent["file_size"] = (
-                file_size
-            )
+            parent["file_size"] = file_size
 
-            index_document(
-                parent
-            )
+
+        bulk_index_documents(parents)
 
 
         # ====================================================
@@ -154,33 +155,30 @@ class DocumentService:
 
 
         # ====================================================
-        # 5. CHILD INDEXING
+        # 5. CHILD INDEXING (bulk)
         # ====================================================
 
-        for child, embedding in zip(
+        for child in children:
 
+            child["file_type"] = file_type
+
+            child["file_size"] = file_size
+
+
+        bulk_index_documents(
             children,
+            list(embeddings)
+        )
 
-            embeddings
 
-        ):
+        # ====================================================
+        # 6. REFRESH
+        # ====================================================
+        # Bu olmadan yeni yuklenen belge birkac saniye
+        # aranamiyor; kullanici hemen soru sorunca
+        # "yeterli bilgi bulunamadi" cevabi geliyor.
 
-            child["file_type"] = (
-                Path(
-                    original_name
-                ).suffix.lower()
-            )
-
-            child["file_size"] = (
-                file_size
-            )
-
-            index_document(
-
-                child,
-
-                embedding
-            )
+        refresh_index()
 
 
         print(

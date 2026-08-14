@@ -1,15 +1,12 @@
+from opensearchpy.helpers import bulk
+
 from .client import (
     get_client,
     OPENSEARCH_INDEX
 )
 
 
-def index_document(
-    document,
-    embedding=None
-):
-
-    client = get_client()
+def _build_body(document, embedding=None):
 
     body = dict(document)
 
@@ -24,13 +21,93 @@ def index_document(
             else embedding
         )
 
+    return body
+
+
+def index_document(
+    document,
+    embedding=None
+):
+    """Tek dokuman index'ler.
+
+    Cok sayida chunk icin bulk_index_documents() kullan;
+    chunk basina bir HTTP round-trip cok pahali.
+    """
+
+    client = get_client()
+
     client.index(
 
         index=OPENSEARCH_INDEX,
 
         id=document["chunk_id"],
 
-        body=body
+        body=_build_body(document, embedding)
+    )
+
+
+def bulk_index_documents(
+    documents,
+    embeddings=None,
+    chunk_size: int = 200
+):
+    """Dokumanlari tek seferde index'ler.
+
+    documents  : dict listesi (her birinde chunk_id olmali)
+    embeddings : ayni uzunlukta vektor listesi ya da None
+    """
+
+    if not documents:
+        return 0
+
+    if embeddings is None:
+        embeddings = [None] * len(documents)
+
+    if len(embeddings) != len(documents):
+
+        raise ValueError(
+            "documents ve embeddings uzunluklari farkli: "
+            f"{len(documents)} != {len(embeddings)}"
+        )
+
+    actions = [
+        {
+            "_index": OPENSEARCH_INDEX,
+            "_id": document["chunk_id"],
+            "_source": _build_body(document, embedding),
+        }
+        for document, embedding in zip(documents, embeddings)
+    ]
+
+    success, errors = bulk(
+
+        get_client(),
+
+        actions,
+
+        chunk_size=chunk_size,
+
+        request_timeout=180,
+
+        raise_on_error=True,
+    )
+
+    if errors:
+        print("Bulk index hatalari:", errors[:5])
+
+    return success
+
+
+def refresh_index():
+    """Yeni index'lenen dokumanlari aninda aranabilir yapar.
+
+    Bu cagri olmadan OpenSearch varsayilan 1 sn refresh
+    araligini bekliyor; kullanici belgeyi yukleyip hemen
+    soru sorunca "yeterli bilgi bulunamadi" aliyor.
+    """
+
+    get_client().indices.refresh(
+        index=OPENSEARCH_INDEX
     )
 
 

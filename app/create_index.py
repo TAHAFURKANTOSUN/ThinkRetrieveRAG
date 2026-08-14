@@ -1,43 +1,68 @@
+"""
+OpenSearch index'ini olusturur.
+
+Kullanim:
+
+    python -m app.create_index            # index yoksa olusturur
+    python -m app.create_index --force    # VARSA SILIP yeniden olusturur
+
+--force olmadan mevcut index'e dokunmaz. Eski surum kosulsuz
+siliyordu; yanlislikla import etmek tum veriyi ucuruyordu.
+"""
+
 import os
+import sys
 
-from opensearchpy import OpenSearch
+from dotenv import load_dotenv
 
 
-INDEX_NAME = "rag_documents"
+load_dotenv()
+
+
+from app.opensearch.client import (
+    get_client,
+    OPENSEARCH_INDEX
+)
+
+
+# ============================================================
+# DIMENSION
+# ============================================================
+# newmindai/Mursit-Large icin 1024.
+# Yanlis deger verirsen knn_vector mapping'i bozulur ve
+# index'leme sirasinda "dimension mismatch" alirsin.
 
 DIMENSION = int(
-    os.environ["MURSIT_DIMENSION"]
+    os.getenv("MURSIT_DIMENSION", "1024")
 )
 
 
-client = OpenSearch(
-    hosts=[
-        {
-            "host": "localhost",
-            "port": 9200
-        }
-    ],
+FORCE = "--force" in sys.argv
 
-    use_ssl=False,
 
-    verify_certs=False,
-
-    ssl_show_warn=False
-)
+client = get_client()
 
 
 # ============================================================
-# DELETE OLD INDEX
+# EXISTING INDEX
 # ============================================================
 
-if client.indices.exists(index=INDEX_NAME):
+if client.indices.exists(index=OPENSEARCH_INDEX):
+
+    if not FORCE:
+
+        raise SystemExit(
+            f"'{OPENSEARCH_INDEX}' index'i zaten var.\n"
+            "Icindeki TUM veriyi silip yeniden olusturmak icin:\n"
+            "    python -m app.create_index --force"
+        )
 
     print(
-        f"Deleting existing index: {INDEX_NAME}"
+        f"Deleting existing index: {OPENSEARCH_INDEX}"
     )
 
     client.indices.delete(
-        index=INDEX_NAME
+        index=OPENSEARCH_INDEX
     )
 
 
@@ -51,7 +76,10 @@ index_body = {
 
         "index": {
 
-            "knn": True
+            "knn": True,
+
+            # HNSW arama genisligi; recall'i artirir
+            "knn.algo_param.ef_search": 100
 
         }
     },
@@ -116,16 +144,43 @@ index_body = {
                 "type": "integer"
             },
 
+            "file_type": {
+                "type": "keyword"
+            },
+
+            "file_size": {
+                "type": "long"
+            },
+
 
             # ------------------------------------------------
             # VECTOR
             # ------------------------------------------------
+            # mursit.py normalize_embeddings=True kullaniyor,
+            # dolayisiyla dogru metrik kosinus. Varsayilan l2
+            # normalize vektorlerde ayni sirayi veriyor ama
+            # normalizasyonu kapattigin gun sessizce bozulur.
 
             "embedding": {
 
                 "type": "knn_vector",
 
-                "dimension": DIMENSION
+                "dimension": DIMENSION,
+
+                "method": {
+
+                    "name": "hnsw",
+
+                    "space_type": "cosinesimil",
+
+                    "engine": "lucene",
+
+                    "parameters": {
+                        "ef_construction": 128,
+                        "m": 16
+                    }
+
+                }
 
             }
 
@@ -139,12 +194,13 @@ index_body = {
 # ============================================================
 
 response = client.indices.create(
-    index=INDEX_NAME,
+    index=OPENSEARCH_INDEX,
     body=index_body
 )
 
 
 print(response)
 print()
-print("Index created:", INDEX_NAME)
+print("Index created:", OPENSEARCH_INDEX)
 print("Embedding dimension:", DIMENSION)
+print("Space type:", "cosinesimil")
