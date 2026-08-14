@@ -78,3 +78,4 @@ def get_mursit():
         _embedding_instance = MursitEmbedding()
 
     return _embedding_instance
+
