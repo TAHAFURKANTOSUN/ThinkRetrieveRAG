@@ -1,5 +1,7 @@
 import os
-
+from app.embeddings.mursit import get_mursit
+from app.embeddings.mursit import MursitEmbedding
+embedding_model = MursitEmbedding()
 from app.opensearch.client import (
     get_client,
     OPENSEARCH_INDEX

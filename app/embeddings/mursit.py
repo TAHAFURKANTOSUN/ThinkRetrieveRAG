@@ -67,6 +67,7 @@ class MursitEmbedding:
 
 _embedding_instance = None
 
+_mursit = None
 
 def get_mursit():
 
