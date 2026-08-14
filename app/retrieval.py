@@ -2,7 +2,6 @@ import os
 from app.embeddings.mursit import (
     get_mursit
 )
-embedding_model = get_mursit()
 from app.opensearch.client import (
     get_client,
     OPENSEARCH_INDEX
@@ -123,7 +122,7 @@ def retrieve(
     child_hits = rerank(
     query=query,
     hits=child_hits,
-    top_k=top_k
+    top_k=5
 )
 
 
