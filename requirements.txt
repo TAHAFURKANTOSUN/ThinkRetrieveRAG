@@ -1,0 +1,38 @@
+# rag-system - lokal bagimliliklar
+# Mevcut .venv icindeki surumlerden cikarildi.
+#
+# Kurulum:
+#   python3 -m venv .venv
+#   source .venv/bin/activate
+#   pip install -r requirements.txt
+#
+# NOT: torch varsayilan olarak CPU surumu gelir. GPU icin once
+# CUDA build'ini kur, sonra bu dosyayi kur:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+
+# --- API ---
+fastapi==0.141.1
+uvicorn==0.52.2
+starlette==1.6.0
+# FastAPI'de dosya yukleme (UploadFile / File) icin ZORUNLU
+python-multipart==0.0.32
+
+# --- Konfigurasyon ---
+python-dotenv==1.2.2
+
+# --- Arama ---
+opensearch-py==3.2.0
+
+# --- Embedding ---
+sentence-transformers==5.7.0
+transformers==5.15.0
+huggingface-hub==1.27.0
+torch==2.13.0
+numpy==2.5.2
+
+# --- Belge parse ---
+pymupdf==1.28.2
+python-docx==1.2.0
+
+# --- Kaggle T1 / reranker istemcisi ---
+requests==2.34.2
