@@ -523,6 +523,98 @@ else:
         print(f"  HATA: {exc!r}")
 
 
+
+# ============================================================
+# 8. Dusunme kapatilabiliyor mu
+# ============================================================
+# Judge isi icin reasoning gereksiz: model zaten yapisal bir
+# karar veriyor. Kapatilabiliyorsa hem gecikme hem maliyet
+# ciddi olcude duser ve "kesildi" riski tamamen biter.
+
+baslik("8. Dusunme kapatilabiliyor mu (GLM_EXTRA_BODY adaylari)")
+
+if not basit_calisti:
+    print("  4. adim basarisiz oldugu icin atlandi.")
+
+else:
+
+    ADAYLAR = [
+        ("{}", {}),
+        ('{"thinking": {"type": "disabled"}}',
+         {"thinking": {"type": "disabled"}}),
+        ('{"enable_thinking": false}',
+         {"enable_thinking": False}),
+        ('{"chat_template_kwargs": {"enable_thinking": false}}',
+         {"chat_template_kwargs": {"enable_thinking": False}}),
+        ('{"reasoning_effort": "none"}',
+         {"reasoning_effort": "none"}),
+        ('{"reasoning": {"enabled": false}}',
+         {"reasoning": {"enabled": False}}),
+    ]
+
+    print(f"  {'AYAR':52} {'HTTP':>5} {'RSN':>6} {'SURE':>6}")
+    print("  " + "-" * 72)
+
+    calisanlar = []
+
+    for etiket, ek in ADAYLAR:
+
+        deneme = {
+            "model": MODEL,
+            "messages": [
+                {"role": "user", "content": 'Sadece su JSON: {"ok": true}'}
+            ],
+            "temperature": 0.0,
+            "max_tokens": 512,
+            "stream": False,
+        }
+        deneme.update(ek)
+
+        try:
+            started = time.time()
+            r = session.post(CHAT_URL, json=deneme, timeout=(CONNECT_TIMEOUT, 60))
+            sure = time.time() - started
+
+            if r.status_code != 200:
+                print(f"  {etiket:52} {r.status_code:>5} {'-':>6} {sure:>5.1f}s")
+                continue
+
+            d = r.json()
+            ch = d["choices"][0]
+            msg = ch.get("message", {})
+            usage = d.get("usage", {})
+            detay = usage.get("completion_tokens_details", {})
+
+            rsn = detay.get("reasoning_tokens")
+
+            if rsn is None:
+                rsn = len(msg.get("reasoning_content") or "") and "?" or 0
+
+            icerik = msg.get("content") or ""
+
+            print(f"  {etiket:52} {200:>5} {str(rsn):>6} {sure:>5.1f}s")
+
+            if ek and isinstance(rsn, int) and rsn == 0 and icerik.strip():
+                calisanlar.append((etiket, sure))
+
+        except Exception as exc:
+            print(f"  {etiket:52} {'HATA':>5} {'-':>6}   {exc!r}"[:100])
+
+    print()
+
+    if calisanlar:
+        en_iyi = min(calisanlar, key=lambda x: x[1])
+        print("  DUSUNME KAPATILABILIYOR. .env icine ekle:")
+        print()
+        print(f"    GLM_EXTRA_BODY={en_iyi[0]}")
+        print()
+        print("  Bu ayarla judge cagrilari hem hizlanir hem")
+        print("  'kesildi' hatasi imkansiz hale gelir.")
+    else:
+        print("  Hicbir aday reasoning'i sifirlamadi.")
+        print("  GLM_EXTRA_BODY bos kalsin; GLM_MAX_TOKENS=4096 yeterli.")
+
+
 print()
 print("=" * 74)
 print("Bu ciktinin tamamini paylasabilirsin - API key yer almiyor.")

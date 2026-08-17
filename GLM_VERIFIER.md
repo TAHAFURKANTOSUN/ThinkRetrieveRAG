@@ -174,6 +174,37 @@ Test sırasında bulduğum ve düzelttiğim iki gerçek hata:
 
 ---
 
+## 8b. Reasoning modelleri (onemli)
+
+Judge olarak bir reasoning modeli (GLM-4.5/4.6/5.x, o1 tarzi)
+kullaniyorsan `max_tokens` **dusunme token'larini da kapsar.**
+
+GLM-5.2 ile olculen gercek degerler:
+
+| | trivial istek | gercek judge prompt'u |
+|---|---|---|
+| prompt karakter | 30 | 11.726 |
+| prompt_tokens | 22 | 4.320 |
+| reasoning_tokens | 147 | 349 |
+| completion_tokens | 151 | 594 |
+| sure | 1.1 sn | 4.4 sn |
+
+`GLM_MAX_TOKENS=1024` bu is icin sinirda. Butce dusunmeye
+giderse `content` bos gelir, `finish_reason="length"` olur ve
+katman `verifier_status="truncated"` doner (RAG cokmez, T1
+cevabi kullanilir).
+
+Iki cozum:
+
+```bash
+GLM_MAX_TOKENS=4096                                  # pay birak
+GLM_EXTRA_BODY={"thinking": {"type": "disabled"}}    # dusunmeyi kapat
+```
+
+Ikincisi tercih edilir: judge zaten yapisal karar veriyor,
+reasoning'e ihtiyaci yok. Hangi ayarin gateway'inde calistigini
+`python tools/check_glm.py` 8. adimi soyluyor.
+
 ## 9. Kurulum
 
 ```bash
