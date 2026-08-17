@@ -60,18 +60,42 @@ def is_heading(line: str) -> bool:
         return True
 
     # Numaralı başlık:
-    # 1.
-    # 1.1
-    # 1.1.1
-    if re.match(
-        r"^\d+(\.\d+)*[\.\)]?\s+\S+",
-        line
-    ):
-        return True
+    #   1. Giriş
+    #   1.1 Özel Hukukun Tanımı
+    #   2.3.1 Alt Başlık
+    #
+    # Sayidan SONRA harf gelmesi sart. Aksi halde "1 / 5",
+    # "3 - 7" gibi sayfa gostergeleri de baslik sayiliyordu.
+
+    numara = re.match(r"^\d+(\.\d+)*[\.\)]?\s+", line)
+
+    if numara:
+
+        kalan = line[numara.end():]
+
+        if sum(1 for ch in kalan if ch.isalpha()) >= 2:
+            return True
 
     # Tamamı büyük harf olan kısa satırlar
+    #
+    # DIKKAT: "line.upper() == line" tek basina yetmiyor.
+    # Rakam ve noktalama isaretlerinin buyuk harfi kendisidir:
+    #     "4".upper()    == "4"     -> True
+    #     "12.".upper()  == "12."   -> True
+    #     "- - -".upper() == "- - -" -> True
+    # Bu yuzden PDF'lerdeki sayfa numaralari ve ayrac satirlari
+    # bolum basligi sanilyordu. Sonuc: chunk'larin section
+    # alanina "4", "21", "12." gibi degerler yaziliyordu ve
+    # hem T1'in gordugu "Bolum:" bilgisi hem de BM25'in
+    # section.text boost'u cop veriye uyguluyordu.
+    #
+    # Cozum: satirda gercek harf olmasini sart kos.
+
+    harfler = [ch for ch in line if ch.isalpha()]
+
     if (
         len(line) < 120
+        and len(harfler) >= 3          # en az uc harf olmali
         and line.upper() == line
         and len(line.split()) <= 12
     ):

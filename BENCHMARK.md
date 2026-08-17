@@ -58,9 +58,22 @@ altındakiler elenince istediğinden az soru çıkar — script uyarır.
 tanım gereği biliniyor — retrieval metrikleri için bu yeterli.
 
 Sentetik soruların gerçek kullanıcı sorularından kolay olma
-eğilimi var. Elle eleme adımı bunu bir ölçüde dengeliyor:
-metne bağımlı ("yukarıdaki paragrafta"), aşırı genel veya
-cevabı kopyalayan soruları at.
+eğilimi var. İki otomatik koruma var:
+
+**Gürültü filtresi** — ön kapak, içindekiler, açıklamalar,
+kaynakça ve modül tanıtımı chunk'ları hiç seçilmiyor. İlk
+denemede 58 sorunun 8'i bu bölümlerden gelmişti ("İkinci
+öğrenme faaliyetinin başladığı sayfa numarası kaçtır?" gibi).
+
+**Kopyalama kontrolü** — soru ile kaynak metin arasında 5
+kelimelik birebir örtüşme aranıyor; oran %15'i aşarsa soru
+reddedilip GLM'e "kelime kopyaladın, yeniden yaz" denerek
+tekrar üretiliyor. Bu şart olmadan sorular chunk'tan kopya
+çıkıyor ve retrieval trivial hale geliyor — ilk koşuda
+bulunan 19 sorunun **19'u da rank 1'de** gelmişti, bu işaretti.
+
+Elle eleme adımı hâlâ gerekli: metne bağımlı ("yukarıdaki
+paragrafta") ve aşırı genel soruları at.
 
 Hepsini tek tek okuma. 20-30 tanesini örnekle; kalite iyiyse
 gerisini geç. Amaç sistematik bozuk soruları elemek.

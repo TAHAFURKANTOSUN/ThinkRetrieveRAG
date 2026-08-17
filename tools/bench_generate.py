@@ -58,6 +58,13 @@ from app import glm_client               # noqa: E402
 OUT_DIR = os.path.join(BASE, "benchmark")
 
 
+# Soru ile kaynak metin arasinda kac kelimelik dizi karsilastirilacak
+NGRAM_N = int(os.getenv("BENCH_NGRAM_N", "5"))
+
+# Bu oranin ustunde ortusen sorular reddedilir (0.0 = hic kopya yok)
+MAX_NGRAM_ORTUSME = float(os.getenv("BENCH_MAX_NGRAM", "0.15"))
+
+
 SORU_SYSTEM = """Sen bir Türk hukuku uzmanısın ve bir RAG sistemini
 test etmek için soru hazırlıyorsun.
 
@@ -68,7 +75,10 @@ Kurallar:
 
 1. Soru YALNIZCA verilen metinden cevaplanabilmeli.
 2. Soruyu, cevabı bilmeyen bir kullanıcı gibi yaz.
-3. Metindeki cümleleri kopyalama; kendi kelimelerinle sor.
+3. Metinden cümle ya da uzun ifade KOPYALAMA. Soruyu tamamen
+   kendi kelimelerinle kur; metindeki terimleri eşanlamlılarıyla
+   değiştir. Soru ile metin arasında birebir örtüşen 5 kelimelik
+   bir dizi bile OLMAMALI.
 4. "Bu metinde", "yukarıdaki paragrafta" gibi ifadeler KULLANMA
    — soru tek başına anlamlı olmalı.
 5. Metinde madde/kanun numarası varsa soruya dahil et.
@@ -76,6 +86,9 @@ Kurallar:
 7. Tek cümle, soru işaretiyle bitsin.
 8. Çok genel ("hukuk nedir") ya da çok dar (tek kelimelik)
    olmasın.
+9. Sayfa numarası, içindekiler, modül tanıtımı, telif ya da
+   yayın bilgisi hakkında SORU SORMA. Sadece konunun kendisiyle
+   ilgili sor.
 
 SADECE şu JSON'u döndür:
 
@@ -86,6 +99,99 @@ def temiz(text):
     """Fazla bosluk ve satir sonlarini toparlar."""
 
     return re.sub(r"\s+", " ", (text or "")).strip()
+
+
+# ============================================================
+# GURULTU FILTRESI
+# ============================================================
+# PDF'lerin on kapagi, icindekiler, aciklamalar ve kaynakca
+# kisimlari RAG kalitesi hakkinda hicbir sey soylemiyor.
+# Onceki 58 soruluk uretimde 8 tanesi bu bolumlerden gelmisti
+# ("Ikinci ogrenme faaliyetinin basladigi sayfa numarasi
+# kactir?" gibi).
+
+BOLUM_GURULTU = re.compile(
+    r"para\s*ile\s*satilmaz|icindekiler|aciklamalar|"
+    r"kaynak[cç]a|onsoz|telif|^amac$|^giris$|"
+    r"modul\s*degerlendirme|olcme\s*ve\s*degerlendirme",
+    re.IGNORECASE,
+)
+
+METIN_GURULTU = re.compile(
+    r"cerceve\s*ogretim\s*program|"
+    r"milli\s*egitim\s*bakanl|"
+    r"ucretsiz\s*olarak\s*veril|"
+    r"para\s*ile\s*satilmaz|"
+    r"bu\s*modul[uü]?\s*(ile|alabilmek)|"
+    r"\.{8,}",                       # icindekiler nokta dizisi
+    re.IGNORECASE,
+)
+
+
+def _sadelestir(metin):
+    cevrim = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosucgiosu")
+    return (metin or "").translate(cevrim).lower()
+
+
+def gurultu_mu(source):
+    """Chunk on kapak / icindekiler / modul metni mi?"""
+
+    bolum = _sadelestir(source.get("section") or "")
+    metin = _sadelestir(source.get("text") or "")
+
+    if bolum and BOLUM_GURULTU.search(bolum):
+        return "bolum:" + (source.get("section") or "")[:30]
+
+    if METIN_GURULTU.search(metin):
+        return "metin"
+
+    # Sayfa 1-4 arasi genelde kapak/icindekiler
+    sayfa = source.get("page")
+
+    if isinstance(sayfa, int) and sayfa <= 4:
+        return f"sayfa:{sayfa}"
+
+    return None
+
+
+# ============================================================
+# KOPYALAMA KONTROLU
+# ============================================================
+
+def ngram_ortusme(soru, metin, n=5):
+    """Sorunun kac n-gram'i kaynak metinde birebir geciyor.
+
+    Sentetik sorularin en buyuk zaafi: soru kaynak chunk'tan
+    kelime kelime kopyalanirsa retrieval trivial hale geliyor
+    ve Recall@1 yapay olarak yukseliyor. Onceki kosuda bulunan
+    19 sorunun 19'u da rank 1'de gelmisti - bu isaretti.
+
+    Doner: 0.0 - 1.0 arasi oran
+    """
+
+    def kelimeler(t):
+        return _sadelestir(re.sub(r"[^\w\s]", " ", t)).split()
+
+    s = kelimeler(soru)
+    m = kelimeler(metin)
+
+    if len(s) < n:
+        return 0.0
+
+    metin_ngram = {
+        tuple(m[i:i + n]) for i in range(len(m) - n + 1)
+    }
+
+    if not metin_ngram:
+        return 0.0
+
+    soru_ngram = [
+        tuple(s[i:i + n]) for i in range(len(s) - n + 1)
+    ]
+
+    ortak = sum(1 for g in soru_ngram if g in metin_ngram)
+
+    return ortak / len(soru_ngram)
 
 
 def belge_listesi(client):
@@ -184,6 +290,7 @@ def chunk_cek(client, hedef, min_uzunluk, seed, belge=None):
 
     secilen = []
     gorulen_metin = set()
+    elenen = {"kisa": 0, "tekrar": 0, "gurultu": 0}
 
     for hit in hits:
 
@@ -192,12 +299,20 @@ def chunk_cek(client, hedef, min_uzunluk, seed, belge=None):
         metin = temiz(source.get("text"))
 
         if len(metin) < min_uzunluk:
+            elenen["kisa"] += 1
+            continue
+
+        sebep = gurultu_mu({**source, "text": metin})
+
+        if sebep:
+            elenen["gurultu"] += 1
             continue
 
         # Neredeyse ayni metinleri atla
         imza = metin[:120].lower()
 
         if imza in gorulen_metin:
+            elenen["tekrar"] += 1
             continue
 
         gorulen_metin.add(imza)
@@ -207,10 +322,16 @@ def chunk_cek(client, hedef, min_uzunluk, seed, belge=None):
         if len(secilen) >= hedef:
             break
 
+    print(
+        f"  aday {len(hits)} -> secilen {len(secilen)}  "
+        f"(kisa {elenen['kisa']}, gurultu {elenen['gurultu']}, "
+        f"tekrar {elenen['tekrar']})"
+    )
+
     return secilen
 
 
-def soru_uret(chunk):
+def soru_uret(chunk, tekrar=False):
     """GLM ile tek bir soru uretir. Basarisizsa None doner."""
 
     metin = temiz(chunk.get("text"))[:2500]
@@ -227,6 +348,13 @@ METİN:
 {metin}
 
 Bu metinden cevaplanabilecek bir soru yaz."""
+
+    if tekrar:
+        kullanici += (
+            "\n\nONCEKI DENEMEN METINDEN KELIME KOPYALADI. "
+            "Bu sefer tamamen farkli kelimeler kullan, "
+            "terimleri esanlamlilariyla degistir."
+        )
 
     ok, obj, error = glm_client.chat_json(
         [
@@ -245,10 +373,20 @@ Bu metinden cevaplanabilecek bir soru yaz."""
     if len(soru) < 15 or "?" not in soru:
         return None, f"gecersiz soru: {soru[:60]!r}"
 
+    # Kaynak metinden kopyalama kontrolu
+    ortusme = ngram_ortusme(soru, metin, n=NGRAM_N)
+
+    if ortusme > MAX_NGRAM_ORTUSME:
+        return None, (
+            f"kaynaktan kopyalama (%{100*ortusme:.0f} "
+            f"{NGRAM_N}-gram ortusme)"
+        )
+
     return {
         "soru": soru,
         "tip": str(obj.get("tip") or "-")[:20],
         "zorluk": str(obj.get("zorluk") or "-")[:10],
+        "ngram_ortusme": round(ortusme, 3),
     }, None
 
 
@@ -362,6 +500,10 @@ def main():
 
         sonuc, error = soru_uret(chunk)
 
+        # Kopyalama yuzunden reddedildiyse bir kez daha dene
+        if sonuc is None and error and "kopyalama" in error:
+            sonuc, error = soru_uret(chunk, tekrar=True)
+
         if sonuc is None:
             hatalar += 1
             print(f"  [{index}/{len(chunklar)}] atlandi: {error}")
@@ -378,6 +520,7 @@ def main():
             "beklenen_sayfa": chunk.get("page"),
             "beklenen_bolum": chunk.get("section"),
             "kaynak_metin": temiz(chunk.get("text"))[:600],
+            "ngram_ortusme": sonuc.get("ngram_ortusme"),
             "keep": 1,
         })
 
@@ -410,8 +553,8 @@ def main():
             fieldnames=[
                 "id", "keep", "soru", "tip", "zorluk",
                 "beklenen_belge", "beklenen_sayfa",
-                "beklenen_bolum", "kaynak_metin",
-                "beklenen_chunk_id",
+                "beklenen_bolum", "ngram_ortusme",
+                "kaynak_metin", "beklenen_chunk_id",
             ],
         )
 
