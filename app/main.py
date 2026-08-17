@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import shutil
 
@@ -48,6 +49,30 @@ from app.opensearch.documents import (
     get_documents,
     delete_document
 )
+
+# GLM dogrulama katmani. Bu importlar RAG'i etkilemez;
+# GLM yapilandirilmamissa modul yuklenir ama pasif kalir.
+from app import verifier
+from app import glm_client
+
+
+# ============================================================
+# LOGGING
+# ============================================================
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(message)s",
+)
+
+logger = logging.getLogger("rag.pipeline")
+
+
+# Verification detaylarini response'a koy
+DEBUG_RAG = os.getenv(
+    "DEBUG_RAG",
+    "false"
+).lower() in ("1", "true", "yes")
 
 
 app = FastAPI(
@@ -138,8 +163,30 @@ document_service = (
 def health():
 
     return {
-        "status": "ok"
+        "status": "ok",
+        "verifier": (
+            "on"
+            if (verifier.VERIFIER_ENABLED and glm_client.is_enabled())
+            else "off"
+        ),
     }
+
+
+@app.get("/api/v1/verifier/health")
+def verifier_health(probe: bool = False):
+    """GLM katmaninin durumu.
+
+    probe=true verilirse GLM'e gercek bir istek atar.
+    API key hicbir zaman donmez.
+    """
+
+    if probe:
+        return glm_client.health() | {
+            "verifier_enabled": verifier.VERIFIER_ENABLED,
+            "max_revisions": verifier.MAX_REVISIONS,
+        }
+
+    return verifier.status()
 
 class ChatRequest(BaseModel):
 
@@ -152,6 +199,10 @@ class ChatResponse(BaseModel):
     answer: str
 
     sources: list
+
+    # GLM dogrulama katmani. Kapaliyken None kalir,
+    # yani mevcut istemciler etkilenmez.
+    verification: dict | None = None
 
 # ============================================================
 # CONTEXT LIMITLERI
@@ -340,8 +391,10 @@ def prepare_query(message, top_k):
     /api/v1/chat ve /api/v1/chat/stream ayni yolu kullansin diye
     ortak fonksiyona alindi.
 
-    Doner: (messages, sources, parents)
+    Doner: (messages, sources, parents, context)
     parents bossa messages None olur.
+
+    context, GLM verifier'a da verilecegi icin geri donduruluyor.
     """
 
     retrieval = retrieve(
@@ -352,10 +405,14 @@ def prepare_query(message, top_k):
     children = retrieval["children"]
     parents = retrieval["parents"]
 
+    logger.info("[RETRIEVAL] candidates=%s", len(children))
+    logger.info("[RERANK] selected=%s parents=%s",
+                len(children), len(parents))
+
     sources = build_sources(children)
 
     if not parents:
-        return None, sources, parents
+        return None, sources, parents, ""
 
     context = build_context(parents)
 
@@ -364,7 +421,7 @@ def prepare_query(message, top_k):
         {"role": "user", "content": build_user_prompt(context, message)},
     ]
 
-    return messages, sources, parents
+    return messages, sources, parents, context
 
 
 def clean_message(message):
@@ -381,6 +438,164 @@ def clean_message(message):
 
 
 # ============================================================
+# GLM DOGRULAMA ORKESTRASYONU
+# ============================================================
+# Pipeline:
+#     T1 draft -> GLM judge -> (NEED_REVISION) -> T1 revision
+#                           -> GLM final verification
+#
+# Option B: duzeltmeyi GLM degil T1 yapiyor. GLM sadece
+# feedback veriyor. Revizyon sayisi MAX_REVISIONS ile sinirli
+# (varsayilan 1), sonsuz dongu olusmaz.
+
+
+def public_verification(verification):
+    """Response'a konacak verification gorunumu.
+
+    DEBUG_RAG=false -> sadece ozet
+    DEBUG_RAG=true  -> tum alanlar
+    """
+
+    if not verification:
+        return None
+
+    if verification.get("verifier_status") != "ok":
+
+        # GLM yoksa istemciye durumu bildir ama detay verme
+        return {
+            "verifier_status": verification.get("verifier_status")
+        }
+
+    if DEBUG_RAG:
+        return verification
+
+    return {
+        "verdict": verification.get("verdict"),
+        "grounded": verification.get("grounded"),
+        "confidence": verification.get("confidence"),
+    }
+
+
+def verify_and_finalize(
+    query,
+    context,
+    sources,
+    draft_answer,
+    revise=True,
+):
+    """Taslagi dogrular, gerekiyorsa bir kez revize ettirir.
+
+    Doner: (final_answer, verification, revision_count)
+
+    GLM ulasilamazsa T1 cevabi oldugu gibi doner - RAG cokmez.
+    """
+
+    verification = verifier.verify_answer(
+        query, context, draft_answer, sources
+    )
+
+    action = verifier.decide(verification)
+
+    # --------------------------------------------------------
+    # PASS ya da GLM yok
+    # --------------------------------------------------------
+
+    if action == "accept":
+        return draft_answer, verification, 0
+
+    # --------------------------------------------------------
+    # FAIL -> belge yetersizligi
+    # --------------------------------------------------------
+
+    if action == "insufficient":
+
+        logger.info("[GLM] verdict=FAIL -> belge yetersizligi mesaji")
+
+        return (
+            verifier.insufficient_answer(verification),
+            verification,
+            0,
+        )
+
+    # --------------------------------------------------------
+    # NEED_REVISION
+    # --------------------------------------------------------
+
+    if not revise or verifier.MAX_REVISIONS < 1:
+        return draft_answer, verification, 0
+
+    logger.info("[GLM] revision requested")
+
+    try:
+
+        revision = chat_with_t1(
+            messages=verifier.build_revision_messages(
+                query,
+                context,
+                draft_answer,
+                verification,
+                system_prompt=SYSTEM_PROMPT,
+            ),
+            temperature=0.1,
+        )
+
+        revised_answer = (revision.get("content") or "").strip()
+
+    except T1Error as exc:
+
+        logger.error("[T1] revision basarisiz: %s", exc)
+
+        # Revizyon alinamadi; elimizdeki taslakla devam
+        verification["revision_error"] = str(exc)
+
+        return draft_answer, verification, 0
+
+    if not revised_answer:
+
+        logger.error("[T1] revision bos dondu")
+
+        return draft_answer, verification, 0
+
+    logger.info("[T1] revision generated")
+
+    # --------------------------------------------------------
+    # Revizyonu tekrar dogrula (revise=False -> tek tur)
+    # --------------------------------------------------------
+
+    final_verification = verifier.verify_answer(
+        query, context, revised_answer, sources
+    )
+
+    final_action = verifier.decide(final_verification)
+
+    logger.info(
+        "[GLM] final verification=%s",
+        final_verification.get("verdict")
+        or final_verification.get("verifier_status"),
+    )
+
+    final_verification["revised"] = True
+
+    final_verification["previous_verdict"] = (
+        verification.get("verdict")
+    )
+
+    if DEBUG_RAG:
+        final_verification["draft_answer"] = draft_answer
+
+    if final_action == "insufficient":
+
+        return (
+            verifier.insufficient_answer(final_verification),
+            final_verification,
+            1,
+        )
+
+    # Revizyon hala sorunlu olsa bile bir tur daha yapmiyoruz
+    return revised_answer, final_verification, 1
+
+
+# ============================================================
 # CHAT (blocking)
 # ============================================================
 
@@ -394,7 +609,7 @@ def chat(
 
     query = clean_message(request.message)
 
-    messages, sources, parents = prepare_query(
+    messages, sources, parents, context = prepare_query(
         query,
         request.top_k
     )
@@ -421,9 +636,25 @@ def chat(
             detail=str(exc)
         )
 
+    logger.info("[T1] draft generated")
+
+    draft_answer = t1_result["content"]
+
+    # --------------------------------------------------------
+    # GLM dogrulama katmani
+    # --------------------------------------------------------
+
+    final_answer, verification, revisions = verify_and_finalize(
+        query,
+        context,
+        sources,
+        draft_answer,
+    )
+
     return ChatResponse(
-        answer=t1_result["content"],
-        sources=sources
+        answer=final_answer,
+        sources=sources,
+        verification=public_verification(verification),
     )
 
 
@@ -452,7 +683,7 @@ def chat_event_stream(query, top_k):
             "message": "Belgeler aranıyor..."
         })
 
-        messages, sources, parents = prepare_query(query, top_k)
+        messages, sources, parents, context = prepare_query(query, top_k)
 
         yield _sse({
             "type": "sources",
@@ -511,6 +742,46 @@ def chat_event_stream(query, top_k):
                 yield _sse({
                     "type": "done",
                     "meta": meta
+                })
+
+        logger.info("[T1] draft generated")
+
+        # ----------------------------------------------------
+        # GLM dogrulama - taslak akisi bittikten SONRA
+        # ----------------------------------------------------
+
+        draft_answer = clean_response("".join(buffer))
+
+        if verifier.VERIFIER_ENABLED and glm_client.is_enabled():
+
+            yield _sse({
+                "type": "status",
+                "message": "Cevap kaynaklara karşı doğrulanıyor..."
+            })
+
+            final_answer, verification, revisions = verify_and_finalize(
+                query,
+                context,
+                sources,
+                draft_answer,
+            )
+
+            yield _sse({
+                "type": "verification",
+                "verification": public_verification(verification),
+            })
+
+            # Cevap degistiyse arayuzdeki metni degistir
+            if final_answer.strip() != draft_answer.strip():
+
+                yield _sse({
+                    "type": "replace",
+                    "content": final_answer,
+                    "reason": (
+                        "revision"
+                        if revisions
+                        else "insufficient_context"
+                    ),
                 })
 
         yield "data: [DONE]\n\n"

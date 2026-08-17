@@ -1321,6 +1321,25 @@ async function sendChat() {
                     }
 
                 }
+                else if (event.type === "verification") {
+
+                    renderVerdict(body, event.verification);
+
+                }
+                else if (event.type === "replace") {
+
+                    // GLM revizyon istedi ya da belge yetersiz
+                    answer = event.content;
+
+                    bubble.textContent = answer;
+
+                    if (event.reason === "insufficient_context") {
+                        body.parentElement.classList.add("insufficient");
+                    }
+
+                    scrollChat();
+
+                }
                 else if (event.type === "error") {
 
                     throw new Error(event.message);
@@ -1458,4 +1477,79 @@ function setupChat() {
             });
 
         });
+}
+
+
+/* ------------------------------------------------------------
+   GLM dogrulama rozeti
+   ------------------------------------------------------------ */
+
+const VERDICT_LABELS = {
+    PASS: {
+        text: "Kaynaklarla doğrulandı",
+        className: "verdict-pass"
+    },
+    NEED_REVISION: {
+        text: "Düzeltildi",
+        className: "verdict-revision"
+    },
+    FAIL: {
+        text: "Belgelerde yeterli bilgi yok",
+        className: "verdict-fail"
+    }
+};
+
+
+function renderVerdict(body, verification) {
+
+    // "doğrulanıyor..." satirini kaldir
+    setStatus(body, "");
+
+    if (!verification) {
+        return;
+    }
+
+    const badge =
+        document.createElement("div");
+
+    const status = verification.verifier_status;
+
+    if (status && status !== "ok") {
+
+        badge.className = "verdict verdict-unknown";
+
+        badge.textContent =
+            status === "disabled"
+                ? "Doğrulama kapalı"
+                : "Doğrulama servisi yanıt vermedi";
+
+        body.appendChild(badge);
+
+        scrollChat();
+
+        return;
+    }
+
+    const info =
+        VERDICT_LABELS[verification.verdict];
+
+    if (!info) {
+        return;
+    }
+
+    badge.className = `verdict ${info.className}`;
+
+    let label = info.text;
+
+    if (typeof verification.confidence === "number") {
+
+        label +=
+            ` · %${Math.round(verification.confidence * 100)}`;
+    }
+
+    badge.textContent = label;
+
+    body.appendChild(badge);
+
+    scrollChat();
 }

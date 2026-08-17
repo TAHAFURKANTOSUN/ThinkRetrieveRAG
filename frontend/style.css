@@ -1372,3 +1372,78 @@ td {
 .chat-messages > .message:first-of-type {
     margin-top: auto;
 }
+
+
+/* ============================================================
+   GLM DOGRULAMA ROZETI
+   ============================================================ */
+
+.verdict {
+
+    align-self: flex-start;
+
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+
+    padding: 4px 10px;
+
+    border-radius: 999px;
+
+    font-size: 12px;
+    font-weight: 500;
+
+    border: 1px solid transparent;
+}
+
+
+.verdict::before {
+
+    content: "";
+
+    width: 6px;
+    height: 6px;
+
+    border-radius: 50%;
+
+    background: currentColor;
+}
+
+
+.verdict-pass {
+    background: #ecfdf5;
+    border-color: #a7f3d0;
+    color: #047857;
+}
+
+
+.verdict-revision {
+    background: #fffbeb;
+    border-color: #fde68a;
+    color: #b45309;
+}
+
+
+.verdict-fail {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #b91c1c;
+}
+
+
+.verdict-unknown {
+    background: #f3f4f6;
+    border-color: #e5e7eb;
+    color: #6b7280;
+}
+
+
+/* Belge yetersizligi cevabi */
+.message.insufficient .message-bubble {
+
+    background: #fffbeb;
+
+    border-color: #fde68a;
+
+    color: #92400e;
+}
