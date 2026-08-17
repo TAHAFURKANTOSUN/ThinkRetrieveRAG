@@ -105,6 +105,19 @@ def _parse_extra_body():
 GLM_EXTRA_BODY = _parse_extra_body()
 
 
+# Kesilme olursa max_tokens bir kez bu carpanla buyutulup
+# tekrar denenir. Reasoning uzunlugu deterministik olmadigi
+# icin (ayni prompt'ta olculen fark: 349 -> 587 token) sabit
+# bir butce her zaman risklidir.
+GLM_TOKEN_ESCALATION = float(
+    os.getenv("GLM_TOKEN_ESCALATION", "2.5")
+)
+
+GLM_MAX_TOKENS_CEILING = int(
+    os.getenv("GLM_MAX_TOKENS_CEILING", "16384")
+)
+
+
 # Servis response_format destekliyorsa acik birak.
 # Desteklemiyorsa (400 doner) otomatik olarak kapatilip
 # tekrar denenir; ayrica metinden JSON cikarma fallback'i var.
@@ -335,13 +348,16 @@ def chat(
     # GLM_RETRIES=0 iken geri dusum sonrasi hic istek atilmiyordu.
     attempt = 0
     json_downgraded = False
+    token_escalated = False
+
+    budget = max_tokens or GLM_MAX_TOKENS
 
     while attempt <= GLM_RETRIES:
 
         payload = _build_payload(
             messages,
             use_json,
-            max_tokens,
+            budget,
             temperature,
         )
 
@@ -412,9 +428,31 @@ def chat(
 
                     last_error = sebep
 
-                    # Kesilme tekrar denemekle duzelmez
                     if sebep == "truncated":
+
+                        # Ayni butceyle tekrar denemek anlamsiz.
+                        # Butceyi buyutup BIR KEZ dene.
+                        yeni = min(
+                            int(budget * GLM_TOKEN_ESCALATION),
+                            GLM_MAX_TOKENS_CEILING,
+                        )
+
+                        if not token_escalated and yeni > budget:
+
+                            logger.warning(
+                                "[GLM] cevap kesildi, max_tokens "
+                                "%s -> %s yapilip tekrar deneniyor",
+                                budget,
+                                yeni,
+                            )
+
+                            budget = yeni
+                            token_escalated = True
+
+                            continue      # retry kotasini harcamaz
+
                         retryable = False
+
                     else:
                         logger.warning(
                             "[GLM] invalid response: %s", sebep
