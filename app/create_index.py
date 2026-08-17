@@ -37,6 +37,89 @@ DIMENSION = int(
 )
 
 
+
+# ============================================================
+# TURKCE ANALIZ ZINCIRI (BM25 icin)
+# ============================================================
+# Snowball Turkce stemmer'i unlu dusmesini cozmuyor:
+#     sozlesmenin -> sozlesme   (iyi)
+#     feshi       -> feshi      (fesih ile eslesmiyor!)
+#
+# Bu yuzden stemmer'dan SONRA hukuk terimleri icin stem
+# seviyesinde sinonim uygulaniyor. Kurallar
+# tools/gen_synonyms.py tarafindan uretildi ve kisa/cakisan
+# stem'ler (kan->kanun, is->isim, bor->borc gibi) elendi.
+#
+# Kalan morfolojik varyasyonu zaten vector arama yakaliyor -
+# hibrit aramanin var olma sebebi tam olarak bu.
+
+TURKISH_LEGAL_SYNONYMS = [
+    "fesih,feshi,fesh,feshe,feshit,feshedilme,feshedilmes,feshedilir,feshetmek,feshedile => fesih",
+    "huk,hukmu,hukm,hukme,hukum => hukum",
+    "akit,akdi,akdı,akde => akit",
+    "nakil,nakli,nakl,nakle => nakil",
+    "sahıs,sahsı => sahis",
+    "ismi,ism,isme,isim => isim",
+    "emir,emri,emr,emre => emir",
+    "hakkı,hakk,hakka => hak",
+    "sozlesme,sozlesmes => sozlesme",
+    "madde,maddes => madde",
+    "bildir,bildirim => bildirim",
+    "kanu,kanun => kanun",
+    "borc,borcu => borc",
+    "ceza,cezas => ceza",
+    "dav,davas,dava => dava",
+    "tazminat,tazmina => tazminat",
+]
+
+
+ANALYSIS_SETTINGS = {
+
+    "filter": {
+
+        "turkish_lowercase": {
+            "type": "lowercase",
+            "language": "turkish"
+        },
+
+        "turkish_stop": {
+            "type": "stop",
+            "stopwords": "_turkish_"
+        },
+
+        "turkish_stemmer": {
+            "type": "stemmer",
+            "language": "turkish"
+        },
+
+        "turkish_legal_synonyms": {
+            "type": "synonym",
+            "lenient": True,
+            "synonyms": TURKISH_LEGAL_SYNONYMS
+        },
+
+    },
+
+    "analyzer": {
+
+        # Index ve arama tarafinda ayni zincir kullanilir
+        "turkish_legal": {
+            "type": "custom",
+            "tokenizer": "standard",
+            "filter": [
+                "apostrophe",           # Ankara'da -> Ankara
+                "turkish_lowercase",    # I/i sorununu dogru cozer
+                "turkish_stop",
+                "turkish_stemmer",
+                "asciifolding",         # sozlesme == sözleşme
+                "turkish_legal_synonyms"
+            ]
+        },
+
+    }
+}
+
+
 FORCE = "--force" in sys.argv
 
 
@@ -81,7 +164,11 @@ index_body = {
             # HNSW arama genisligi; recall'i artirir
             "knn.algo_param.ef_search": 100
 
-        }
+        },
+
+        # Hibrit aramanin BM25 tarafi icin
+        "analysis": ANALYSIS_SETTINGS
+
     },
 
 
@@ -98,7 +185,13 @@ index_body = {
             },
 
             "document_name": {
-                "type": "keyword"
+                "type": "keyword",
+                "fields": {
+                    "text": {
+                        "type": "text",
+                        "analyzer": "turkish_legal"
+                    }
+                }
             },
 
 
@@ -123,8 +216,10 @@ index_body = {
             # CONTENT
             # ------------------------------------------------
 
+            # BM25 bu alanda arama yapiyor
             "text": {
-                "type": "text"
+                "type": "text",
+                "analyzer": "turkish_legal"
             },
 
 
@@ -136,8 +231,16 @@ index_body = {
                 "type": "integer"
             },
 
+            # keyword aynen kaliyor (aggregation/filtre bozulmasin),
+            # section.text madde numarasi boost'u icin eklendi
             "section": {
-                "type": "keyword"
+                "type": "keyword",
+                "fields": {
+                    "text": {
+                        "type": "text",
+                        "analyzer": "turkish_legal"
+                    }
+                }
             },
 
             "chunk_index": {
@@ -204,3 +307,10 @@ print()
 print("Index created:", OPENSEARCH_INDEX)
 print("Embedding dimension:", DIMENSION)
 print("Space type:", "cosinesimil")
+print("Analyzer:", "turkish_legal")
+print("Sinonim kurali:", len(TURKISH_LEGAL_SYNONYMS))
+print()
+print("Analyzer'i test etmek icin:")
+print(f"  curl -s localhost:9200/{OPENSEARCH_INDEX}/_analyze \\")
+print("    -H 'Content-Type: application/json' \\")
+print("    -d '{\"analyzer\":\"turkish_legal\",\"text\":\"sozlesmenin feshi\"}'")
