@@ -2,19 +2,23 @@
 Canli OpenSearch uzerinde turkish_legal analyzer'ini dogrular.
 
 Neden gerekli:
-Sinonim kurallari Python'daki snowballstemmer ile uretildi.
-Lucene'in Turkce stemmer'i ayni Snowball algoritmasini kullaniyor
-ama birebir ayni cikti garantisi yok. Bu script gercek index
-uzerinde _analyze API'sini cagirip hangi kelime ciftlerinin
+Lucene'in Turkce stemmer'i Python'daki snowballstemmer'dan daha
+agresif davraniyor (kanun->kan, isim->is, sure->sur). Analiz
+zinciri bu yuzden sinonim + keyword_marker ile kuruldu ve
+davranisin dogrulanmasi ancak canli index uzerinde mumkun.
+Script _analyze API'sini cagirip hangi kelime ciftlerinin
 gercekten eslestigini gosterir.
 
 Calistir (index olusturulduktan SONRA):
 
     python tools/check_analyzer.py
 
-Ciktida ESLESMEDI cikan bir cift varsa tools/gen_synonyms.py
-icindeki TERIMLER sozlugune yuzey bicimini ekleyip index'i
-yeniden olustur.
+Ciktida ESLESMEDI varsa: tools/gen_synonyms.py icindeki
+TERIMLER sozlugune eksik yuzey bicimini ekle.
+YANLIS pozitif varsa: ilgili kelimeyi kanonik terim olarak
+TERIMLER'e ekle (keyword_marker onu stemmer'dan korur).
+Her iki durumda da:
+    python -m app.create_index --force
 """
 
 import os
@@ -42,6 +46,10 @@ ANALYZER = "turkish_legal"
 
 # (sorgu kelimesi, belgedeki kelime) - eslesmesi beklenenler
 CIFTLER = [
+    # onceki turda ESLESMEDI cikan
+    ("hüküm", "hükümleri"),
+    ("hüküm", "hükümlerin"),
+    ("hüküm", "hükmen"),
     ("fesih", "feshi"),
     ("fesih", "feshin"),
     ("fesih", "feshedilmesi"),
@@ -69,12 +77,32 @@ CIFTLER = [
 
 # Bunlar eslesMEMELI - yanlis pozitif kontrolu
 ESLESMEMELI = [
+    # onceki turda YANLIS cikan (keyword_marker ile cozulmeli)
     ("kanun", "kan"),
+    ("kanun", "kanaat"),
     ("isim", "iş"),
-    ("borç", "borsa"),
+    ("isim", "işi"),
     ("süre", "sur"),
+    ("süre", "sürat"),
+    ("borç", "borsa"),
     ("hukuk", "hüküm"),
+    ("dava", "davet"),
+    ("dava", "davul"),
+    ("hak", "hakem"),
     ("sözleşme", "tazminat"),
+]
+
+
+# Sorun cikarsa teshis icin token dokumu
+DOKUM = [
+    "kanun", "kanunun", "kan", "kanaat",
+    "isim", "ismi", "iş", "işi",
+    "süre", "süresi", "sur", "sürat",
+    "hüküm", "hükmü", "hükümleri", "hukuk",
+    "fesih", "feshi", "feshedilmesi",
+    "dava", "davası", "davet",
+    "hak", "hakkı", "hakem",
+    "sözleşme", "sözleşmenin", "sozlesme",
 ]
 
 
@@ -156,20 +184,35 @@ def main():
 
     print()
     print("=" * 74)
+    print("TOKEN DOKUMU  (sorun olursa bu ciktiyi paylas)")
+    print("=" * 74)
+
+    for kelime in DOKUM:
+        print(f"  {kelime:16} -> {tokens(client, kelime)}")
+
+    print()
+    print("=" * 74)
     print(f"eslesmeyen: {hata}   yanlis pozitif: {yanlis}")
     print("=" * 74)
 
+    if hata or yanlis:
+        print()
+        print("Duzelttikten sonra:")
+        print("    python tools/gen_synonyms.py --check")
+        print("    python -m app.create_index --force")
+        print("    # belgeleri tekrar yukle")
+        print()
+
     if hata:
         print()
-        print("Eslesmeyen ciftler icin tools/gen_synonyms.py icindeki")
-        print("TERIMLER sozlugune yuzey bicimini ekle, sonra:")
-        print("    python tools/gen_synonyms.py     # kurallari gor")
-        print("    python -m app.create_index --force")
+        print("Eslesmeyen cift -> gen_synonyms.py TERIMLER icinde")
+        print("ilgili kanonigin cekim listesine o bicimi ekle.")
 
     if yanlis:
         print()
-        print("Yanlis pozitifler icin gen_synonyms.py icindeki")
-        print("KORUNAN_KELIMELER listesine ilgili kelimeyi ekle.")
+        print("Yanlis pozitif -> gen_synonyms.py TERIMLER icine")
+        print("o kelimeyi KANONIK terim olarak ekle; keyword_marker")
+        print("onu stemmer'dan korur ve cakisma biter.")
 
     return 1 if (hata or yanlis) else 0
 

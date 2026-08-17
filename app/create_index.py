@@ -41,35 +41,93 @@ DIMENSION = int(
 # ============================================================
 # TURKCE ANALIZ ZINCIRI (BM25 icin)
 # ============================================================
-# Snowball Turkce stemmer'i unlu dusmesini cozmuyor:
-#     sozlesmenin -> sozlesme   (iyi)
-#     feshi       -> feshi      (fesih ile eslesmiyor!)
+# Canli OpenSearch testinden cikan iki bulguya gore kuruldu:
 #
-# Bu yuzden stemmer'dan SONRA hukuk terimleri icin stem
-# seviyesinde sinonim uygulaniyor. Kurallar
-# tools/gen_synonyms.py tarafindan uretildi ve kisa/cakisan
-# stem'ler (kan->kanun, is->isim, bor->borc gibi) elendi.
+# 1) OpenSearch sinonim kurallarini zincirdeki onceki
+#    filtrelerle YENIDEN ANALIZ EDIYOR. Ilk surumde kurallara
+#    stemlenmis bicimler yazilmisti ("hukmu", "feshedilmes");
+#    tekrar stemlenince eslesmiyorlardi ve filtre hic
+#    calismiyordu. Artik kurallar YUZEY BICIMI ve sinonim
+#    filtresi stemmer'dan ONCE.
 #
-# Kalan morfolojik varyasyonu zaten vector arama yakaliyor -
-# hibrit aramanin var olma sebebi tam olarak bu.
+# 2) Lucene'in Turkce stemmer'i cok agresif; alakasiz
+#    kelimeleri ayni koke indiriyor:
+#        kanun -> kan    kan -> kan
+#        isim  -> is     is  -> is
+#        sure  -> sur    sur -> sur
+#    Bunu sinonimle cozmek imkansiz. Kanonik terimler
+#    keyword_marker ile isaretlenip stemmer'dan korunuyor.
+#
+# Tablo tools/gen_synonyms.py icinde; degistirdikten sonra
+# index'i yeniden olustur ve tools/check_analyzer.py calistir.
 
 TURKISH_LEGAL_SYNONYMS = [
-    "fesih,feshi,fesh,feshe,feshit,feshedilme,feshedilmes,feshedilir,feshetmek,feshedile => fesih",
-    "huk,hukmu,hukm,hukme,hukum => hukum",
-    "akit,akdi,akdı,akde => akit",
-    "nakil,nakli,nakl,nakle => nakil",
-    "sahıs,sahsı => sahis",
-    "ismi,ism,isme,isim => isim",
-    "emir,emri,emr,emre => emir",
-    "hakkı,hakk,hakka => hak",
-    "sozlesme,sozlesmes => sozlesme",
-    "madde,maddes => madde",
-    "bildir,bildirim => bildirim",
-    "kanu,kanun => kanun",
-    "borc,borcu => borc",
-    "ceza,cezas => ceza",
-    "dav,davas,dava => dava",
-    "tazminat,tazmina => tazminat",
+    "feshi,feshin,feshe,feshde,feshden,fesihler,fesihleri,feshedilme,feshedilmesi,feshedilmesini,feshedilir,feshedilen,feshetmek,feshederek => fesih",
+    "hükmü,hükmün,hükme,hükümde,hükümden,hükümler,hükümleri,hükümlerin,hükümlere,hükmen,hükümsüz => hüküm",
+    "akdi,akdin,akde,akitte,akitten,akitler,akitleri,akitlerin => akit",
+    "nakli,naklin,nakle,nakilde,nakilden,nakiller,nakilleri => nakil",
+    "ismi,ismin,isme,isimde,isimden,isimler,isimleri,isimlerin => isim",
+    "emri,emrin,emre,emirde,emirden,emirler,emirleri => emir",
+    "şahsı,şahsın,şahsa,şahısta,şahıstan,şahıslar,şahısları,şahısların => şahıs",
+    "hakkı,hakkın,hakka,hakta,haktan,haklar,hakları,hakların,haklara => hak",
+    "kanunu,kanunun,kanuna,kanunda,kanundan,kanunlar,kanunları,kanunların,kanunlara,kanuni => kanun",
+    "süresi,sürenin,süreye,sürede,süreden,süreler,süreleri,sürelerin => süre",
+    "davası,davanın,davaya,davada,davadan,davalar,davaları,davaların => dava",
+    "bildirimi,bildirimin,bildirime,bildirimde,bildirimden,bildirimler,bildirimleri,bildirimlerin => bildirim",
+    "sözleşmesi,sözleşmenin,sözleşmeye,sözleşmede,sözleşmeden,sözleşmeler,sözleşmeleri,sözleşmelerin => sözleşme",
+    "maddesi,maddenin,maddeye,maddede,maddeden,maddeler,maddeleri,maddelerin => madde",
+    "tazminatı,tazminatın,tazminata,tazminatta,tazminattan,tazminatlar,tazminatları => tazminat",
+    "cezası,cezanın,cezaya,cezada,cezadan,cezalar,cezaları,cezaların,cezai => ceza",
+    "borcu,borcun,borca,borçta,borçtan,borçlar,borçları,borçların,borçlu => borç",
+    "zararı,zararın,zarara,zararda,zarardan,zararlar,zararları => zarar",
+    "tarafı,tarafın,tarafa,tarafta,taraftan,taraflar,tarafları,tarafların,taraflara => taraf",
+    "kararı,kararın,karara,kararda,karardan,kararlar,kararları,kararların => karar",
+    "yükümlülüğü,yükümlülüğün,yükümlülüğe,yükümlülükler,yükümlülükleri,yükümlülüklerin => yükümlülük",
+    "suçu,suçun,suça,suçta,suçtan,suçlar,suçları,suçların,suçlu => suç",
+    "ihbarı,ihbarın,ihbara,ihbarda,ihbardan,ihbarlar,ihbarları => ihbar",
+    "iptali,iptalin,iptale,iptalde,iptalden => iptal",
+    "temyizi,temyizin,temyize,temyizde => temyiz",
+    "mahkemesi,mahkemenin,mahkemeye,mahkemede,mahkemeden,mahkemeler,mahkemeleri => mahkeme",
+    "alacağı,alacağın,alacağa,alacaklar,alacakları,alacaklı => alacak",
+    "kirası,kiranın,kiraya,kirada,kiradan,kiralar,kiraları,kiracı => kira",
+    "vekaleti,vekaletin,vekalete,vekaletname => vekalet",
+    "tebligatı,tebligatın,tebligata,tebligatta => tebligat",
+    "yönetmeliği,yönetmeliğin,yönetmeliğe,yönetmelikler,yönetmelikleri => yönetmelik",
+]
+
+
+TURKISH_PROTECTED_WORDS = [
+    "fesih",
+    "hüküm",
+    "akit",
+    "nakil",
+    "isim",
+    "emir",
+    "şahıs",
+    "hak",
+    "kanun",
+    "süre",
+    "dava",
+    "bildirim",
+    "sözleşme",
+    "madde",
+    "tazminat",
+    "ceza",
+    "borç",
+    "zarar",
+    "taraf",
+    "karar",
+    "yükümlülük",
+    "suç",
+    "ihbar",
+    "iptal",
+    "temyiz",
+    "mahkeme",
+    "alacak",
+    "kira",
+    "vekalet",
+    "tebligat",
+    "yönetmelik",
 ]
 
 
@@ -87,15 +145,24 @@ ANALYSIS_SETTINGS = {
             "stopwords": "_turkish_"
         },
 
-        "turkish_stemmer": {
-            "type": "stemmer",
-            "language": "turkish"
-        },
-
+        # Cekimli bicim -> kanonik bicim.
+        # Stemmer'dan ONCE, yuzey bicimleriyle.
         "turkish_legal_synonyms": {
             "type": "synonym",
             "lenient": True,
             "synonyms": TURKISH_LEGAL_SYNONYMS
+        },
+
+        # Bu kelimeler stemmer tarafindan BUDANMAZ.
+        # kanun->kan, isim->is, sure->sur cakismalarini onler.
+        "turkish_protected": {
+            "type": "keyword_marker",
+            "keywords": TURKISH_PROTECTED_WORDS
+        },
+
+        "turkish_stemmer": {
+            "type": "stemmer",
+            "language": "turkish"
         },
 
     },
@@ -107,12 +174,13 @@ ANALYSIS_SETTINGS = {
             "type": "custom",
             "tokenizer": "standard",
             "filter": [
-                "apostrophe",           # Ankara'da -> Ankara
-                "turkish_lowercase",    # I/i sorununu dogru cozer
+                "apostrophe",              # Ankara'da -> Ankara
+                "turkish_lowercase",       # I/i sorununu dogru cozer
                 "turkish_stop",
-                "turkish_stemmer",
-                "asciifolding",         # sozlesme == sözleşme
-                "turkish_legal_synonyms"
+                "turkish_legal_synonyms",  # cekim -> kanonik
+                "turkish_protected",       # kanonigi isaretle
+                "turkish_stemmer",         # isaretlileri atlar
+                "asciifolding"             # sozlesme == sözleşme
             ]
         },
 
@@ -309,6 +377,7 @@ print("Embedding dimension:", DIMENSION)
 print("Space type:", "cosinesimil")
 print("Analyzer:", "turkish_legal")
 print("Sinonim kurali:", len(TURKISH_LEGAL_SYNONYMS))
+print("Korunan kelime:", len(TURKISH_PROTECTED_WORDS))
 print()
 print("Analyzer'i test etmek icin:")
 print(f"  curl -s localhost:9200/{OPENSEARCH_INDEX}/_analyze \\")

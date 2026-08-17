@@ -1,250 +1,310 @@
 """
-Turkce hukuk terimlerinde unlu dusmesi (fesih->feshi) icin
-stem seviyesinde sinonim kurallari uretir.
+Turkce hukuk terimleri icin OpenSearch analiz kurallari uretir.
 
-Snowball Turkce stemmer'i unlu dusmesini cozmuyor:
-    fesih -> fesih   ama   feshi -> feshi   feshin -> fesh
+    python tools/gen_synonyms.py            # kurallari yazdir
+    python tools/gen_synonyms.py --check    # cakisma kontrolu
 
-Bu script her terim icin yuzey bicimlerini stemler ve
-OpenSearch synonym filtresine verilecek kurallari yazar.
-Kurallar stemmer'dan SONRA uygulanir.
+============================================================
+NEDEN BOYLE
+============================================================
 
-Calistir:
-    python tools/gen_synonyms.py
+Ilk surumde kurallara ZATEN STEMLENMIS bicimler yazilmisti
+("hukmu", "feshedilmes"). Canli OpenSearch testi gosterdi ki
+sinonim filtresi HIC calismiyordu, cunku:
+
+    OpenSearch sinonim kurallarini zincirdeki onceki
+    filtrelerle YENIDEN ANALIZ EDIYOR.
+
+Stemlenmis bir kural tekrar stemlenince calisma anindaki
+token'la eslesmiyor. Cozum: kurallara YUZEY BICIMI yaz ve
+sinonim filtresini stemmer'dan ONCE koy.
+
+Ikinci bulgu: Lucene'in Turkce stemmer'i cok agresif ve
+alakasiz kelimeleri ayni koke indiriyor:
+
+    kanun -> kan    kan -> kan     (cakisma)
+    isim  -> is     is  -> is      (cakisma)
+    sure  -> sur    sur -> sur     (cakisma)
+
+Bunu sinonimle duzeltmek imkansiz. Cozum: kanonik terimleri
+keyword_marker ile isaretleyip stemmer'in onlara dokunmasini
+engellemek.
+
+============================================================
+ZINCIR
+============================================================
+
+    standard tokenizer
+      -> apostrophe              Ankara'da -> Ankara
+      -> lowercase(turkish)      I/i sorunu
+      -> stop(_turkish_)
+      -> turkish_legal_synonyms  cekimli bicim -> kanonik bicim
+      -> turkish_protected       kanonik terimleri isaretle
+      -> stemmer(turkish)        isaretlileri ATLAR
+      -> asciifolding            sozlesme == sözleşme
+
+Kapsam disindaki kelimeler eskisi gibi stemmer'a giriyor;
+bu tablo sadece hukuk terimlerini deterministik yapiyor.
 """
 
-import unicodedata
-
-import snowballstemmer
-
-
-stemmer = snowballstemmer.stemmer("turkish")
-
-
-def fold(word):
-    """asciifolding taklidi"""
-    return "".join(
-        ch for ch in unicodedata.normalize("NFD", word)
-        if unicodedata.category(ch) != "Mn"
-    )
-
-
-def analyze(word):
-    """lowercase(tr) -> stemmer -> asciifolding"""
-    return fold(stemmer.stemWord(word.lower()))
-
+import sys
 
 
 # ============================================================
-# CAKISMA KORUMASI
+# KANONIK TERIM -> CEKIMLI YUZEY BICIMLERI
 # ============================================================
-# Kisa stem'ler alakasiz kelimeleri yakalayabiliyor:
-#   kanun -> "kan"  ama "kan" kelimesi de -> "kan"
-#   isim  -> "is"   ama "is/isi" de -> "is"
-#   borc  -> "bor"  ama "borsa" da -> "bor"
-#   sure  -> "sur"  ama "sur" da -> "sur"
+# Kanonik bicim keyword_marker ile korunur (stemlenmez).
+# Cekimli bicimler sinonimle kanonige cevrilir.
 #
-# Bu yuzden her aday stem, terime ait OLMAYAN yaygin bir
-# kelimeden de uretiliyorsa kural disi birakilir.
+# Boylece davranis stemmer'in ne yaptigindan BAGIMSIZ hale
+# geliyor - Lucene surumu degisse bile bozulmaz.
 
-KORUNAN_KELIMELER = [
-    # cakisma testinde yakalananlar
-    "kan", "kanaat", "iş", "işi", "işlem", "işveren", "işçi",
-    "bor", "borsa", "sur", "sürat", "sürek", "şah", "sahip",
-    "sahne", "sahte", "istek", "davet", "davul",
-    # sik gecen hukuk/genel kelimeler
-    "hukuk", "hukuki", "hukuken", "mahkeme", "hakim", "hakem",
-    "hakkaniyet", "kanaat", "kanal", "sure", "surec", "sonuc",
-    "sart", "sekil", "sahis", "isim", "islem", "ilgili",
-    "durum", "deger", "yasa", "yasal", "yasak", "yetki",
-    "yetkili", "yargi", "yargitay", "yonetim", "yonetmelik",
-    "tebligat", "teblig", "tescil", "tespit", "temin",
-    "vekil", "vekalet", "veri", "vergi", "varlik",
-    "zorunlu", "zaman", "zimni",
-    "alacak", "alacakli", "borclu", "odeme", "odenek",
-    "kira", "kiraci", "malik", "mulkiyet", "miras",
-    "sigorta", "senet", "tapu", "ticaret", "sirket",
-    "gorev", "gorus", "gerekce", "genel", "ozel",
-]
-
-
-def _korunan_stemler(terim_bicimleri):
-    """Bu terime ait olmayan yaygin kelimelerin stem'leri."""
-
-    kendi = {analyze(b) for b in terim_bicimleri}
-
-    yasak = set()
-
-    for kelime in KORUNAN_KELIMELER:
-
-        if kelime.lower() in {b.lower() for b in terim_bicimleri}:
-            continue
-
-        stem = analyze(kelime)
-
-        if stem and stem not in kendi or True:
-            # kendi stem'i olsa bile baska kelimeden de geliyorsa
-            # o stem guvensiz demektir
-            yasak.add(stem)
-
-    return yasak
-
-
-MIN_STEM_UZUNLUK = 3
-
-
-# Kanonik terim -> yuzey bicimleri
-# (unlu dusmesi / unsuz yumusamasi olan hukuk terimleri)
 TERIMLER = {
+
+    # --- unlu dusmesi olanlar (stemmer'in en cok zorlandigi) ---
+
     "fesih": [
-        "fesih", "feshi", "feshin", "feshe", "feshit",
-        "feshedilme", "feshedilmesi", "feshedilir",
-        "feshetmek", "feshedilen",
+        "feshi", "feshin", "feshe", "feshde", "feshden",
+        "fesihler", "fesihleri",
+        "feshedilme", "feshedilmesi", "feshedilmesini",
+        "feshedilir", "feshedilen", "feshetmek", "feshederek",
     ],
-    "hukum": [
-        "hüküm", "hükmü", "hükmün", "hükme", "hükümler",
-        "hükümleri", "hükümlerin", "hükmen",
+
+    "hüküm": [
+        "hükmü", "hükmün", "hükme", "hükümde", "hükümden",
+        "hükümler", "hükümleri", "hükümlerin", "hükümlere",
+        "hükmen", "hükümsüz",
     ],
+
     "akit": [
-        "akit", "akdi", "akdin", "akde", "akitler", "akitleri",
+        "akdi", "akdin", "akde", "akitte", "akitten",
+        "akitler", "akitleri", "akitlerin",
     ],
+
     "nakil": [
-        "nakil", "nakli", "naklin", "nakle", "nakiller",
+        "nakli", "naklin", "nakle", "nakilde", "nakilden",
+        "nakiller", "nakilleri",
     ],
-    "sahis": [
-        "şahıs", "şahsı", "şahsın", "şahsa", "şahıslar",
-    ],
+
     "isim": [
-        "isim", "ismi", "ismin", "isme", "isimler",
+        "ismi", "ismin", "isme", "isimde", "isimden",
+        "isimler", "isimleri", "isimlerin",
     ],
+
     "emir": [
-        "emir", "emri", "emrin", "emre", "emirler",
+        "emri", "emrin", "emre", "emirde", "emirden",
+        "emirler", "emirleri",
     ],
+
+    "şahıs": [
+        "şahsı", "şahsın", "şahsa", "şahısta", "şahıstan",
+        "şahıslar", "şahısları", "şahısların",
+    ],
+
     "hak": [
-        "hak", "hakkı", "hakkın", "hakka", "haklar", "hakları",
+        "hakkı", "hakkın", "hakka", "hakta", "haktan",
+        "haklar", "hakları", "hakların", "haklara",
     ],
-    "sozlesme": [
-        "sözleşme", "sözleşmesi", "sözleşmenin", "sözleşmeye",
-        "sözleşmeler", "sözleşmeleri",
-    ],
-    "madde": [
-        "madde", "maddesi", "maddenin", "maddeye", "maddeler",
-        "maddeleri",
-    ],
-    "bildirim": [
-        "bildirim", "bildirimi", "bildirimin", "bildirime",
-        "bildirimler", "bildirimleri",
-    ],
+
+    # --- stemmer'in cakisma yarattigi terimler ---
+
     "kanun": [
-        "kanun", "kanunu", "kanunun", "kanuna", "kanunlar",
-        "kanunları",
+        "kanunu", "kanunun", "kanuna", "kanunda", "kanundan",
+        "kanunlar", "kanunları", "kanunların", "kanunlara",
+        "kanuni",
     ],
-    "karar": [
-        "karar", "kararı", "kararın", "karara", "kararlar",
-        "kararları",
+
+    "süre": [
+        "süresi", "sürenin", "süreye", "sürede", "süreden",
+        "süreler", "süreleri", "sürelerin",
     ],
-    "taraf": [
-        "taraf", "tarafı", "tarafın", "tarafa", "taraflar",
-        "tarafların",
-    ],
-    "borc": [
-        "borç", "borcu", "borcun", "borca", "borçlar", "borçları",
-    ],
-    "zarar": [
-        "zarar", "zararı", "zararın", "zarara", "zararlar",
-    ],
-    "yukumluluk": [
-        "yükümlülük", "yükümlülüğü", "yükümlülüğün",
-        "yükümlülükler", "yükümlülükleri",
-    ],
-    "suc": [
-        "suç", "suçu", "suçun", "suça", "suçlar", "suçları",
-    ],
-    "ceza": [
-        "ceza", "cezası", "cezanın", "cezaya", "cezalar",
-    ],
+
     "dava": [
-        "dava", "davası", "davanın", "davaya", "davalar",
+        "davası", "davanın", "davaya", "davada", "davadan",
+        "davalar", "davaları", "davaların",
     ],
-    "sure": [
-        "süre", "süresi", "sürenin", "süreye", "süreler",
+
+    "bildirim": [
+        "bildirimi", "bildirimin", "bildirime", "bildirimde",
+        "bildirimden", "bildirimler", "bildirimleri",
+        "bildirimlerin",
     ],
+
+    # --- duzenli ama garanti altina alinanlar ---
+
+    "sözleşme": [
+        "sözleşmesi", "sözleşmenin", "sözleşmeye", "sözleşmede",
+        "sözleşmeden", "sözleşmeler", "sözleşmeleri",
+        "sözleşmelerin", "sözleşmeye",
+    ],
+
+    "madde": [
+        "maddesi", "maddenin", "maddeye", "maddede", "maddeden",
+        "maddeler", "maddeleri", "maddelerin",
+    ],
+
     "tazminat": [
-        "tazminat", "tazminatı", "tazminatın", "tazminata",
-        "tazminatlar",
+        "tazminatı", "tazminatın", "tazminata", "tazminatta",
+        "tazminattan", "tazminatlar", "tazminatları",
     ],
+
+    "ceza": [
+        "cezası", "cezanın", "cezaya", "cezada", "cezadan",
+        "cezalar", "cezaları", "cezaların", "cezai",
+    ],
+
+    "borç": [
+        "borcu", "borcun", "borca", "borçta", "borçtan",
+        "borçlar", "borçları", "borçların", "borçlu",
+    ],
+
+    "zarar": [
+        "zararı", "zararın", "zarara", "zararda", "zarardan",
+        "zararlar", "zararları",
+    ],
+
+    "taraf": [
+        "tarafı", "tarafın", "tarafa", "tarafta", "taraftan",
+        "taraflar", "tarafları", "tarafların", "taraflara",
+    ],
+
+    "karar": [
+        "kararı", "kararın", "karara", "kararda", "karardan",
+        "kararlar", "kararları", "kararların",
+    ],
+
+    "yükümlülük": [
+        "yükümlülüğü", "yükümlülüğün", "yükümlülüğe",
+        "yükümlülükler", "yükümlülükleri", "yükümlülüklerin",
+    ],
+
+    "suç": [
+        "suçu", "suçun", "suça", "suçta", "suçtan",
+        "suçlar", "suçları", "suçların", "suçlu",
+    ],
+
     "ihbar": [
-        "ihbar", "ihbarı", "ihbarın", "ihbara", "ihbarlar",
+        "ihbarı", "ihbarın", "ihbara", "ihbarda", "ihbardan",
+        "ihbarlar", "ihbarları",
     ],
+
     "iptal": [
-        "iptal", "iptali", "iptalin", "iptale",
+        "iptali", "iptalin", "iptale", "iptalde", "iptalden",
     ],
+
     "temyiz": [
-        "temyiz", "temyizi", "temyizin", "temyize",
+        "temyizi", "temyizin", "temyize", "temyizde",
+    ],
+
+    "mahkeme": [
+        "mahkemesi", "mahkemenin", "mahkemeye", "mahkemede",
+        "mahkemeden", "mahkemeler", "mahkemeleri",
+    ],
+
+    "alacak": [
+        "alacağı", "alacağın", "alacağa", "alacaklar",
+        "alacakları", "alacaklı",
+    ],
+
+    "kira": [
+        "kirası", "kiranın", "kiraya", "kirada", "kiradan",
+        "kiralar", "kiraları", "kiracı",
+    ],
+
+    "vekalet": [
+        "vekaleti", "vekaletin", "vekalete", "vekaletname",
+    ],
+
+    "tebligat": [
+        "tebligatı", "tebligatın", "tebligata", "tebligatta",
+    ],
+
+    "yönetmelik": [
+        "yönetmeliği", "yönetmeliğin", "yönetmeliğe",
+        "yönetmelikler", "yönetmelikleri",
     ],
 }
 
 
-def build_rules():
+def build():
+    """Sinonim kurallari ve korunacak kelimeleri uretir."""
 
-    rules = []
-    stats = []
+    synonyms = []
+    protected = []
 
-    for kanonik, bicimler in TERIMLER.items():
+    for kanonik, cekimler in TERIMLER.items():
 
-        yasak = _korunan_stemler(bicimler)
+        protected.append(kanonik)
 
-        stemler = []
-        atilan = []
+        # tekrarlari at, kanonigi LHS'e koyma
+        benzersiz = []
 
-        for bicim in bicimler:
+        for form in cekimler:
+            if form != kanonik and form not in benzersiz:
+                benzersiz.append(form)
 
-            stem = analyze(bicim)
-
-            if not stem or stem in stemler:
-                continue
-
-            if len(stem) < MIN_STEM_UZUNLUK:
-                atilan.append(f"{stem}(kisa)")
-                continue
-
-            if stem in yasak:
-                atilan.append(f"{stem}(cakisma)")
-                continue
-
-            stemler.append(stem)
-
-        # Zaten tek stem'e iniyorsa kurala gerek yok
-        if len(stemler) <= 1:
-            stats.append((kanonik, len(bicimler), len(stemler), False, atilan))
+        if not benzersiz:
             continue
 
-        rules.append(f"{','.join(stemler)} => {kanonik}")
-        stats.append((kanonik, len(bicimler), len(stemler), True, atilan))
+        synonyms.append(f"{','.join(benzersiz)} => {kanonik}")
 
-    return rules, stats
+    return synonyms, protected
+
+
+def check():
+    """Ayni yuzey biciminin iki terime birden yazilmasini yakalar."""
+
+    sahip = {}
+    hata = 0
+
+    for kanonik, cekimler in TERIMLER.items():
+
+        for form in [kanonik] + cekimler:
+
+            form = form.lower()
+
+            if form in sahip and sahip[form] != kanonik:
+                print(
+                    f"  CAKISMA: '{form}' hem '{sahip[form]}' "
+                    f"hem '{kanonik}' altinda"
+                )
+                hata += 1
+            else:
+                sahip[form] = kanonik
+
+    # kanonik bir terim baska bir terimin cekimi olmasin
+    for kanonik in TERIMLER:
+        for diger, cekimler in TERIMLER.items():
+            if diger != kanonik and kanonik in cekimler:
+                print(
+                    f"  CAKISMA: '{kanonik}' kanonik ama "
+                    f"'{diger}' altinda cekim olarak da var"
+                )
+                hata += 1
+
+    print(f"  terim: {len(TERIMLER)}   toplam yuzey bicimi: {len(sahip)}")
+    print(f"  cakisma: {hata}")
+
+    return hata
 
 
 if __name__ == "__main__":
 
-    rules, stats = build_rules()
+    if "--check" in sys.argv:
+        sys.exit(1 if check() else 0)
 
-    print("=" * 78)
-    print(f"{'TERIM':14} {'BICIM':>6} {'STEM':>5}  {'KURAL':9} ATILAN")
-    print("=" * 78)
+    synonyms, protected = build()
 
-    for kanonik, n_bicim, n_stem, kural, atilan in stats:
-        print(
-            f"{kanonik:14} {n_bicim:>6} {n_stem:>5}  "
-            f"{'evet' if kural else 'gereksiz':9} "
-            f"{', '.join(atilan) if atilan else '-'}"
-        )
-
-    print()
     print("=" * 72)
-    print(f"{len(rules)} sinonim kurali uretildi")
+    print(f"{len(synonyms)} sinonim kurali, {len(protected)} korunan kelime")
     print("=" * 72)
     print()
-
-    for rule in rules:
+    print("TURKISH_LEGAL_SYNONYMS = [")
+    for rule in synonyms:
         print(f'    "{rule}",')
+    print("]")
+    print()
+    print("TURKISH_PROTECTED_WORDS = [")
+    for word in protected:
+        print(f'    "{word}",')
+    print("]")
