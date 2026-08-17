@@ -1518,10 +1518,31 @@ function renderVerdict(body, verification) {
 
         badge.className = "verdict verdict-unknown";
 
-        badge.textContent =
-            status === "disabled"
-                ? "Doğrulama kapalı"
-                : "Doğrulama servisi yanıt vermedi";
+        // Durumu ozellestir - "yanit vermedi" tek basina
+        // teshise yaramiyor
+        const LABELS = {
+            disabled:
+                "Doğrulama kapalı",
+            not_configured:
+                "Doğrulama yapılandırılmamış (.env: GLM_API_URL / GLM_MODEL)",
+            unavailable:
+                "Doğrulama servisine ulaşılamadı",
+            invalid_json:
+                "Doğrulama servisi geçersiz JSON döndürdü",
+            empty_answer:
+                "Doğrulanacak cevap boş"
+        };
+
+        let label =
+            LABELS[status] || `Doğrulama durumu: ${status}`;
+
+        if (verification.error) {
+            label += ` — ${verification.error}`;
+        }
+
+        badge.textContent = label;
+        badge.title =
+            "Ayrıntı için: python tools/check_glm.py";
 
         body.appendChild(badge);
 

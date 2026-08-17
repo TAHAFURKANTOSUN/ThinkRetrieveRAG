@@ -348,11 +348,14 @@ def chat(
             # AYNI denemeyi tekrarla (attempt artmaz)
             # --------------------------------------------
 
+            # Gateway'ler response_format'i farkli sekillerde
+            # reddediyor: kimi 400, kimi 422, kimi mesajda hic
+            # "response_format" gecirmiyor. Bu yuzden JSON mode
+            # acikken gelen HER 400/422'de bir kez geri dusuyoruz.
             if (
-                response.status_code == 400
+                response.status_code in (400, 422)
                 and use_json
                 and not json_downgraded
-                and "response_format" in (response.text or "")
             ):
 
                 logger.warning(

@@ -461,10 +461,16 @@ def public_verification(verification):
 
     if verification.get("verifier_status") != "ok":
 
-        # GLM yoksa istemciye durumu bildir ama detay verme
-        return {
+        # Neyin ters gittigi arayuzde de gorunsun; aksi halde
+        # "yanit vermedi" disinda hicbir ipucu kalmiyor.
+        out = {
             "verifier_status": verification.get("verifier_status")
         }
+
+        if DEBUG_RAG and verification.get("error"):
+            out["error"] = verification["error"]
+
+        return out
 
     if DEBUG_RAG:
         return verification

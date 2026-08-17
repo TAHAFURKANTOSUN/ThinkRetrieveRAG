@@ -369,10 +369,16 @@ def normalize_verification(raw, status="ok"):
     return result
 
 
-def unavailable_result(reason="unavailable"):
-    """GLM yokken donen kontrollu sonuc."""
+def unavailable_result(reason="unavailable", error=None):
+    """GLM yokken donen kontrollu sonuc.
+
+    error: alttaki teknik sebep (http_401, timeout, invalid_json...).
+    Eskiden sadece loga yaziliyordu ve arayuzde "yanit vermedi"
+    disinda hicbir ipucu kalmiyordu.
+    """
 
     return {
+        "error": error,
         "verdict": None,
         "grounded": None,
         "relevant": None,
@@ -434,7 +440,7 @@ def verify_answer(query, context, draft_answer, sources):
             "[GLM] verifier %s (%s, %.2f sn)", status, error, elapsed
         )
 
-        result = unavailable_result(status)
+        result = unavailable_result(status, error=error)
         result["latency_seconds"] = elapsed
 
         return result
