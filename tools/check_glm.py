@@ -192,13 +192,15 @@ except Exception as exc:
 
 baslik("4. Basit chat cagrisi (response_format YOK)")
 
+# max_tokens'i bilerek yuksek tutuyoruz: reasoning modellerinde
+# dusuk deger content'i bos birakir ve yanlis teshise goturur.
 payload = {
     "model": MODEL,
     "messages": [
         {"role": "user", "content": "Sadece 'merhaba' yaz."}
     ],
     "temperature": 0.0,
-    "max_tokens": 32,
+    "max_tokens": 512,
     "stream": False,
 }
 
@@ -216,9 +218,32 @@ try:
 
     if response.status_code == 200:
         try:
-            content = response.json()["choices"][0]["message"]["content"]
-            print(f"  ICERIK: {content!r}")
-            basit_calisti = True
+            data = response.json()
+            choice = data["choices"][0]
+            content = choice["message"].get("content") or ""
+            finish = choice.get("finish_reason")
+            usage = data.get("usage", {})
+            detay = usage.get("completion_tokens_details", {})
+            reasoning = choice["message"].get("reasoning_content") or ""
+
+            print(f"  finish_reason    : {finish}")
+            print(f"  completion_tokens: {usage.get('completion_tokens')}")
+            print(f"  reasoning_tokens : {detay.get('reasoning_tokens', '-')}")
+            print(f"  ICERIK           : {content!r}")
+
+            if reasoning:
+                print()
+                print("  !! Bu bir REASONING modeli (reasoning_content dolu).")
+                print("     max_tokens dusunme token'larini DA kapsiyor.")
+
+            if content.strip():
+                basit_calisti = True
+            else:
+                print()
+                print("  -> content BOS. Butce dusunmeye gitti.")
+                print("     GLM_MAX_TOKENS'i arttir ya da")
+                print('     GLM_EXTRA_BODY={"thinking": {"type": "disabled"}}')
+
         except Exception as exc:
             print(f"  cevap ayristirilamadi: {exc!r}")
 
@@ -250,6 +275,7 @@ payload_json["messages"] = [
     {"role": "user", "content": 'Sadece su JSON: {"ok": true}'}
 ]
 payload_json["response_format"] = {"type": "json_object"}
+payload_json["max_tokens"] = 1024
 
 json_mode_calisti = False
 
@@ -258,8 +284,22 @@ try:
     goster(response, 400)
 
     if response.status_code == 200:
-        json_mode_calisti = True
-        print("  -> JSON mode DESTEKLENIYOR")
+        # HTTP 200 tek basina yetmez: reasoning modelinde
+        # content bos gelebiliyor. Gercekten JSON geldi mi bak.
+        from app import glm_client as _gc0      # noqa: E402
+
+        icerik = (
+            response.json()["choices"][0]["message"].get("content") or ""
+        )
+
+        if _gc0.extract_json(icerik) is not None:
+            json_mode_calisti = True
+            print("  -> JSON mode DESTEKLENIYOR (gecerli JSON dondu)")
+        else:
+            print("  -> HTTP 200 ama JSON ayiklanamadi")
+            print(f"     content: {icerik[:120]!r}")
+            print("     Model reddetmiyor ama JSON da uretmiyor;")
+            print("     max_tokens yetersiz olabilir.")
     else:
         print("  -> JSON mode DESTEKLENMIYOR")
         print("     .env icine: GLM_JSON_MODE=false")
@@ -350,6 +390,134 @@ else:
         print(f"  TIMEOUT ({READ_TIMEOUT} sn)")
         print("  -> Verifier prompt'u uzun. GLM_READ_TIMEOUT arttir ya da")
         print("     GLM_MAX_CONTEXT_CHARS dusur.")
+
+    except Exception as exc:
+        print(f"  HATA: {exc!r}")
+
+
+
+# ============================================================
+# 7. GERCEK BOYUTTA context (as?l kritik test)
+# ============================================================
+
+baslik("7. Gercek boyutta context (uygulamadaki gibi)")
+
+if not basit_calisti:
+    print("  4. adim basarisiz oldugu icin atlandi.")
+
+else:
+
+    from app import verifier as _v   # noqa: E402
+
+    max_ctx = int(os.getenv("MAX_CONTEXT_CHARS", "9000"))
+
+    # Uygulamadaki en kotu durumu taklit et
+    uzun_context = "\n\n".join(
+        f"[KAYNAK {i}]\n\nBelge: hukuk_notlari.pdf\nSayfa: {i}\n"
+        f"Bölüm: Madde {i}\n\nİçerik:\n" + ("Bu bir hukuk metni parçasıdır. " * 60)
+        for i in range(1, 5)
+    )[:max_ctx]
+
+    uzun_taslak = (
+        "Özel hukuk, iki tarafın iradelerinin serbest bırakıldığı alandır. "
+        "Bu hukuk dalı, devletin egemenlik yetkisine dayanmayan kamu hukuku "
+        "kurallarından farklı olarak gerçek ve tüzel kişilerin menfaatlerini "
+        "korumaya odaklanır. " * 6
+    )
+
+    messages = _v.build_verification_messages(
+        query="özel hukuk nedir",
+        context=uzun_context,
+        draft_answer=uzun_taslak,
+        sources=[
+            {"document": "hukuk_notlari.pdf", "page": i,
+             "section": f"Madde {i}", "chunk_id": f"c{i}",
+             "rerank_score": 0.9 - i * 0.1}
+            for i in range(1, 6)
+        ],
+    )
+
+    uzunluk = sum(len(m["content"]) for m in messages)
+    print(f"  prompt uzunlugu: {uzunluk} karakter  (6. adim: 2583)")
+
+    payload_u = {
+        "model": MODEL,
+        "messages": messages,
+        "temperature": 0.0,
+        "max_tokens": int(os.getenv("GLM_MAX_TOKENS", "4096")),
+        "stream": False,
+    }
+
+    extra = os.getenv("GLM_EXTRA_BODY", "").strip()
+    if extra:
+        try:
+            payload_u.update(json.loads(extra))
+            print(f"  GLM_EXTRA_BODY uygulandi: {extra}")
+        except ValueError:
+            print(f"  GLM_EXTRA_BODY gecersiz JSON, atlandi")
+
+    if json_mode_calisti:
+        payload_u["response_format"] = {"type": "json_object"}
+
+    print(f"  max_tokens: {payload_u['max_tokens']}")
+
+    try:
+        started = time.time()
+        response = session.post(CHAT_URL, json=payload_u, timeout=TIMEOUT)
+        sure = time.time() - started
+        print(f"  sure: {sure:.2f} sn")
+
+        if response.status_code != 200:
+            goster(response)
+
+        else:
+            data = response.json()
+            choice = data["choices"][0]
+            msg = choice.get("message", {})
+            finish = choice.get("finish_reason")
+            usage = data.get("usage", {})
+            detay = usage.get("completion_tokens_details", {})
+
+            print(f"  finish_reason     : {finish}")
+            print(f"  prompt_tokens     : {usage.get('prompt_tokens')}")
+            print(f"  completion_tokens : {usage.get('completion_tokens')}")
+            print(f"  reasoning_tokens  : {detay.get('reasoning_tokens', '-')}")
+            print(f"  content uzunlugu  : {len(msg.get('content') or '')}")
+
+            from app import glm_client as _g   # noqa: E402
+
+            content = msg.get("content") or ""
+
+            if finish == "length" and not content.strip():
+                print()
+                print("  -> KESILDI. Tum butce dusunmeye gitti.")
+                print(f"     GLM_MAX_TOKENS={payload_u['max_tokens']} yetmiyor.")
+                print("     Cozum A: GLM_MAX_TOKENS=8192")
+                print('     Cozum B: GLM_EXTRA_BODY={"thinking": {"type": "disabled"}}')
+                print("     Cozum C: MAX_CONTEXT_CHARS / MAX_PARENTS dusur")
+
+            elif _g.extract_json(content) is None:
+                print()
+                print("  -> JSON ayiklanamadi. Ham cevap:")
+                for line in content.splitlines()[:12]:
+                    print(f"     {line}")
+
+            else:
+                norm = _v.normalize_verification(_g.extract_json(content))
+                print()
+                print(f"  -> verdict={norm['verdict']} "
+                      f"confidence={norm['confidence']}")
+                print()
+                print("  GERCEK BOYUTTA DA CALISIYOR.")
+
+                onerilen = (usage.get("completion_tokens") or 0)
+                if onerilen:
+                    print(f"     Kullanilan: {onerilen} token. "
+                          f"GLM_MAX_TOKENS >= {int(onerilen * 1.6)} tut.")
+
+    except requests.Timeout:
+        print(f"  TIMEOUT ({READ_TIMEOUT} sn)")
+        print("  -> GLM_READ_TIMEOUT arttir ya da MAX_CONTEXT_CHARS dusur.")
 
     except Exception as exc:
         print(f"  HATA: {exc!r}")

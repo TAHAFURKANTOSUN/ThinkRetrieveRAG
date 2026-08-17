@@ -1529,6 +1529,8 @@ function renderVerdict(body, verification) {
                 "Doğrulama servisine ulaşılamadı",
             invalid_json:
                 "Doğrulama servisi geçersiz JSON döndürdü",
+            truncated:
+                "Doğrulama cevabı kesildi (GLM_MAX_TOKENS yetersiz)",
             empty_answer:
                 "Doğrulanacak cevap boş"
         };

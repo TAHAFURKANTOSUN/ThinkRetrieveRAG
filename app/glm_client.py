@@ -68,9 +68,41 @@ GLM_TEMPERATURE = float(
 )
 
 
+# DIKKAT - reasoning modelleri (GLM-4.5/4.6/5.x, o1 tarzi):
+# max_tokens REASONING TOKEN'LARINI DA kapsar. Dusunme butceyi
+# bitirirse content bos gelir ve finish_reason="length" olur.
+# Judge prompt'u uzun oldugu icin comert olmak gerekiyor.
 GLM_MAX_TOKENS = int(
-    os.getenv("GLM_MAX_TOKENS", "1024")
+    os.getenv("GLM_MAX_TOKENS", "4096")
 )
+
+
+# Gateway'e ozel ek alanlar. Ornegin GLM'de dusunmeyi kapatmak:
+#   GLM_EXTRA_BODY={"thinking": {"type": "disabled"}}
+# ya da bazi gateway'lerde:
+#   GLM_EXTRA_BODY={"enable_thinking": false}
+# Bu, judge icin hem cok daha hizli hem cok daha ucuz.
+def _parse_extra_body():
+
+    raw = os.getenv("GLM_EXTRA_BODY", "").strip()
+
+    if not raw:
+        return {}
+
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        logger.warning("[GLM] GLM_EXTRA_BODY gecersiz JSON: %s", exc)
+        return {}
+
+    if not isinstance(parsed, dict):
+        logger.warning("[GLM] GLM_EXTRA_BODY bir nesne olmali")
+        return {}
+
+    return parsed
+
+
+GLM_EXTRA_BODY = _parse_extra_body()
 
 
 # Servis response_format destekliyorsa acik birak.
@@ -257,6 +289,9 @@ def _build_payload(messages, json_mode, max_tokens, temperature):
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
 
+    # Gateway'e ozel alanlar (dusunmeyi kapatma vb.)
+    payload.update(GLM_EXTRA_BODY)
+
     return payload
 
 
@@ -371,15 +406,19 @@ def chat(
 
             if response.status_code == 200:
 
-                content = _extract_content(response)
+                content, sebep = _extract_content(response)
 
                 if content is None:
 
-                    last_error = "empty_choices"
+                    last_error = sebep
 
-                    logger.warning(
-                        "[GLM] invalid response: choices bos"
-                    )
+                    # Kesilme tekrar denemekle duzelmez
+                    if sebep == "truncated":
+                        retryable = False
+                    else:
+                        logger.warning(
+                            "[GLM] invalid response: %s", sebep
+                        )
 
                 else:
 
@@ -420,29 +459,74 @@ def chat(
 
 
 def _extract_content(response):
+    """Doner: (content, hata_sebebi)
+
+    hata_sebebi None ise content kullanilabilir.
+
+    Reasoning modellerinde content bos gelip tum butce
+    reasoning_content'e gidebiliyor. Eskiden bu durumda
+    reasoning metni content sanilip JSON ayiklanmaya
+    calisiliyordu ve "invalid_json" gibi gorunuyordu.
+    Artik ayri bir hata olarak raporlaniyor.
+    """
 
     try:
         data = response.json()
     except ValueError:
-        return None
+        return None, "not_json"
 
     choices = data.get("choices") or []
 
     if not choices:
-        return None
+        return None, "empty_choices"
 
-    message = choices[0].get("message") or {}
+    choice = choices[0]
+
+    message = choice.get("message") or {}
+
+    finish_reason = choice.get("finish_reason")
 
     content = message.get("content")
 
-    # Bazi GLM surumleri reasoning'i ayri alanda dondurur
-    if not content:
-        content = message.get("reasoning_content")
+    if isinstance(content, str) and content.strip():
+        return content, None
 
-    if not isinstance(content, str) or not content.strip():
-        return None
+    # --------------------------------------------------------
+    # content bos
+    # --------------------------------------------------------
 
-    return content
+    reasoning = message.get("reasoning_content") or ""
+
+    usage = data.get("usage") or {}
+
+    detail = usage.get("completion_tokens_details") or {}
+
+    reasoning_tokens = detail.get("reasoning_tokens")
+
+    if finish_reason == "length":
+
+        logger.error(
+            "[GLM] cevap kesildi (finish_reason=length). "
+            "max_tokens=%s tamami dusunmeye gitti"
+            "%s. GLM_MAX_TOKENS'i arttir ya da "
+            "GLM_EXTRA_BODY ile dusunmeyi kapat.",
+            GLM_MAX_TOKENS,
+            f" (reasoning_tokens={reasoning_tokens})"
+            if reasoning_tokens else "",
+        )
+
+        return None, "truncated"
+
+    # Son care: dusunce metninde JSON varsa onu kullan
+    if reasoning.strip() and extract_json(reasoning) is not None:
+
+        logger.warning(
+            "[GLM] content bos, JSON reasoning_content'ten alindi"
+        )
+
+        return reasoning, None
+
+    return None, "empty_content"
 
 
 def chat_json(

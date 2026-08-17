@@ -430,11 +430,14 @@ def verify_answer(query, context, draft_answer, sources):
 
     if not ok:
 
-        status = (
-            "invalid_json"
-            if error == "invalid_json"
-            else "unavailable"
-        )
+        # Kesilme ayri bir durum: servis calisiyor ama
+        # butce dusunmeye gidiyor. Cozumu farkli.
+        if error == "truncated":
+            status = "truncated"
+        elif error == "invalid_json":
+            status = "invalid_json"
+        else:
+            status = "unavailable"
 
         logger.error(
             "[GLM] verifier %s (%s, %.2f sn)", status, error, elapsed
