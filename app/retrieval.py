@@ -30,6 +30,7 @@ duser, sistem cokmez.
 
 import os
 import re
+import time
 
 from dotenv import load_dotenv
 
@@ -92,6 +93,16 @@ SECTION_BOOST = float(
 RERANK_CANDIDATES = int(
     os.getenv("RERANK_CANDIDATES", "20")
 )
+
+
+# ============================================================
+# ZAMANLAMA (benchmark icin)
+# ============================================================
+# retrieve() her cagrida bu sozlugu doldurur. API degismiyor;
+# benchmark araclari asama sureleri icin buradan okuyor.
+# Thread-safe degil - tek istekli olcum icin tasarlandi.
+
+last_timings = {}
 
 
 SOURCE_FIELDS = [
@@ -379,23 +390,34 @@ def retrieve(
     client = get_client()
     embedding_model = get_mursit()
 
+    timings = {}
+    t_baslangic = time.perf_counter()
+
 
     # ========================================================
     # 1. QUERY EMBEDDING
     # ========================================================
 
+    t0 = time.perf_counter()
+
     query_embedding = embedding_model.encode(query)
+
+    timings["embedding"] = time.perf_counter() - t0
 
 
     # ========================================================
     # 2. DENSE ARAMA
     # ========================================================
 
+    t0 = time.perf_counter()
+
     vector_hits = _vector_search(
         client,
         query_embedding,
         candidate_k,
     )
+
+    timings["vector_search"] = time.perf_counter() - t0
 
 
     # ========================================================
@@ -408,6 +430,8 @@ def retrieve(
     if HYBRID_ENABLED:
 
         article_terms = extract_article_terms(query)
+
+        t0 = time.perf_counter()
 
         try:
 
@@ -430,10 +454,14 @@ def retrieve(
 
             bm25_hits = []
 
+        timings["bm25_search"] = time.perf_counter() - t0
+
 
     # ========================================================
     # 4. FUZYON
     # ========================================================
+
+    t0 = time.perf_counter()
 
     if bm25_hits:
 
@@ -463,6 +491,21 @@ def retrieve(
         )
 
 
+    timings["fusion"] = time.perf_counter() - t0
+
+    timings["fused_count"] = len(child_hits)
+
+    timings["vector_count"] = len(vector_hits)
+    timings["bm25_count"] = len(bm25_hits)
+
+    timings["overlap"] = sum(
+        1 for hit in child_hits
+        if len(hit.get("_retrievers", [])) > 1
+    )
+
+    timings["article_terms"] = list(article_terms)
+
+
     # Rerank'e gonderilecek aday sayisini sinirla
     child_hits = child_hits[:RERANK_CANDIDATES]
 
@@ -471,11 +514,15 @@ def retrieve(
     # 5. RERANK
     # ========================================================
 
+    t0 = time.perf_counter()
+
     child_hits = rerank(
         query=query,
         hits=child_hits,
         top_k=top_k
     )
+
+    timings["rerank"] = time.perf_counter() - t0
 
 
     # ========================================================
@@ -512,6 +559,8 @@ def retrieve(
     # ========================================================
 
     parents = []
+
+    t0 = time.perf_counter()
 
 
     if parent_ids:
@@ -587,6 +636,14 @@ def retrieve(
             if parent_id in by_chunk_id
 
         ]
+
+
+    timings["parent_fetch"] = time.perf_counter() - t0
+
+    timings["total"] = time.perf_counter() - t_baslangic
+
+    last_timings.clear()
+    last_timings.update(timings)
 
 
     # ========================================================

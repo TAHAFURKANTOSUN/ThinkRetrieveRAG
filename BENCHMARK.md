@@ -1,0 +1,103 @@
+# RAG Benchmark
+
+Mevcut pipeline'ı olduğu gibi ölçer — ablasyon/karşılaştırma yok.
+Üç boyut: **retrieval doğruluğu**, **cevap kalitesi**, **gecikme**.
+
+## Üç adım
+
+```bash
+# 1. Veri seti üret (GLM ile, ~10 dk)
+python tools/bench_generate.py --n 150
+
+# 2. dataset_review.csv'yi aç, kötü soruların keep=0 yap
+
+# 3. Çalıştır ve raporla
+python tools/bench_run.py --limit 5      # önce küçük dene
+python tools/bench_run.py                # tam koşu
+python tools/bench_report.py
+```
+
+## Ground truth nereden geliyor
+
+`bench_generate.py` index'ten rastgele child chunk çekip GLM'e
+"bu metinden cevaplanabilecek bir soru yaz" diyor. Soru chunk'ın
+**kendisinden** türediği için hangi chunk'ın doğru cevap olduğu
+tanım gereği biliniyor — retrieval metrikleri için bu yeterli.
+
+Sentetik soruların gerçek kullanıcı sorularından kolay olma
+eğilimi var. Elle eleme adımı bunu bir ölçüde dengeliyor:
+metne bağımlı ("yukarıdaki paragrafta"), aşırı genel veya
+cevabı kopyalayan soruları at.
+
+Hepsini tek tek okuma. 20-30 tanesini örnekle; kalite iyiyse
+gerisini geç. Amaç sistematik bozuk soruları elemek.
+
+## Ölçülenler
+
+**Retrieval** — doğru chunk döndürülen sonuçlarda kaçıncı sırada?
+
+| Metrik | Anlamı |
+|---|---|
+| Recall@k | doğru chunk ilk k içinde mi |
+| MRR | 1 / doğru chunk'ın sırası, ortalaması |
+| NDCG@k | sıra duyarlı kalite (rank 1 = 1.0, rank 2 = 0.63) |
+| Parent hit | doğru parent T1'e giden context'e girdi mi |
+| Ortak aday | vector ve BM25'in ikisinin de bulduğu chunk sayısı |
+
+`Parent hit` en kritik olanı: doğru chunk rank 3'te bulunsa bile
+parent'ı context'e girmediyse T1 o bilgiyi göremez.
+
+**Cevap kalitesi** — GLM verifier'ı hakem olarak kullanır.
+Ekstra kod yok, zaten kurulu katman: PASS / NEED_REVISION / FAIL
+dağılımı, grounded ve hallucination oranı.
+
+**Gecikme** — her aşama ayrı: embedding, vector, bm25, fusion,
+rerank, parent_fetch, T1, GLM. `retrieval.py` içindeki
+`last_timings` sözlüğünden okunuyor; API değişmedi.
+
+## Süre
+
+| Mod | 150 soru |
+|---|---|
+| `--no-answer` (sadece retrieval) | ~5 dakika |
+| tam (T1 + GLM) | ~2 saat |
+
+T1 cevap başına 30-60 sn. Kaggle session'ının açık kalması gerekir.
+Kopmaya karşı `--resume` var — `results.jsonl`'de olanları atlar.
+
+## Çıktılar
+
+```
+benchmark/dataset.jsonl        üretilen sorular
+benchmark/dataset_review.csv   elle gözden geçirdiğin dosya
+benchmark/results.jsonl        ham sonuçlar (resume için)
+benchmark/results.csv          tablo
+benchmark/summary.json         özet metrikler
+benchmark/report.html          grafikli rapor
+```
+
+`report.html` tek dosya, harici bağımlılığı yok, açık/koyu tema
+destekliyor ve her grafiğin altında tablo görünümü var.
+
+## Nasıl okunur
+
+**Recall@5 düşükse** retrieval sorunu — `BM25_WEIGHT`, `RRF_K`,
+`candidate_k` ayarlarına bak, `tools/check_analyzer.py` çalıştır.
+
+**Recall iyi ama PASS düşükse** sorun T1 tarafında — context'e
+doğru bilgi giriyor ama model kullanamıyor. `MAX_CONTEXT_CHARS`
+ve system prompt'a bak.
+
+**Hallucination yüksekse** GLM belgede olmayan iddialar
+yakalıyor. `MIN_PASS_CONFIDENCE`'ı yükseltmeyi düşün.
+
+**"Hiç bulunamayan" yüksekse** ya chunking ya embedding sorunu;
+o soruların `kaynak_metin`'ine bakıp chunk'ların anlamlı bütünler
+olup olmadığını kontrol et.
+
+## Not
+
+Ablasyon (vector-only vs hibrit, reranker'lı vs reranker'sız)
+istemedin ama altyapı hazır: `.env`'de `HYBRID_ENABLED=false`
+yapıp `bench_run.py`'yi tekrar çalıştırırsan iki `summary.json`
+karşılaştırılabilir.
