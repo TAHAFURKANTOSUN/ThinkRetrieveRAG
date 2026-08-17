@@ -1,102 +1,26 @@
 {
-  "soru_sayisi": 58,
-  "gecerli": 21,
-  "hatali": 37,
+  "soru_sayisi": 5,
+  "gecerli": 0,
+  "hatali": 5,
   "elenen_soru": 0,
   "top_k": 5,
   "belge_filtresi": "Özel Hukuk Ve Hukuk Usulü.pdf",
   "kapsanan_belgeler": [
     "Özel Hukuk Ve Hukuk Usulü.pdf"
   ],
-  "sonuclardaki_belgeler": [
-    "Özel Hukuk Ve Hukuk Usulü.pdf"
-  ],
-  "recall@1": 90.5,
-  "ndcg@1": 0.9048,
-  "recall@3": 90.5,
-  "ndcg@3": 0.9048,
-  "recall@5": 90.5,
-  "ndcg@5": 0.9048,
-  "recall@10": 90.5,
-  "ndcg@10": 0.9048,
-  "mrr": 0.9048,
-  "parent_hit": 90.5,
-  "ortalama_rank": 1.0,
-  "hic_bulunamayan": 9.5,
-  "ortalama_ortak_aday": 7.5,
-  "madde_iceren_soru": 9.5,
-  "judge_calisti": 21,
-  "verdict_PASS": 76.2,
-  "verdict_NEED_REVISION": 23.8,
-  "verdict_FAIL": 0.0,
-  "grounded": 85.7,
-  "hallucination": 9.5,
-  "contradiction": 4.8,
-  "ortalama_confidence": 0.965,
-  "verifier_durumlari": {
-    "ok": 21
-  },
-  "gecikme": {
-    "embedding": {
-      "n": 21,
-      "ortalama": 0.0882,
-      "p50": 0.0236,
-      "p95": 0.3266,
-      "max": 0.9976
-    },
-    "vector_search": {
-      "n": 21,
-      "ortalama": 0.0086,
-      "p50": 0.0068,
-      "p95": 0.0127,
-      "max": 0.0215
-    },
-    "bm25_search": {
-      "n": 21,
-      "ortalama": 0.0065,
-      "p50": 0.0061,
-      "p95": 0.0089,
-      "max": 0.0112
-    },
-    "fusion": {
-      "n": 21,
-      "ortalama": 0.0001,
-      "p50": 0.0001,
-      "p95": 0.0002,
-      "max": 0.0002
-    },
-    "rerank": {
-      "n": 21,
-      "ortalama": 1.0621,
-      "p50": 1.072,
-      "p95": 1.3079,
-      "max": 1.706
-    },
-    "parent_fetch": {
-      "n": 21,
-      "ortalama": 0.0054,
-      "p50": 0.0046,
-      "p95": 0.0088,
-      "max": 0.0098
-    },
-    "t1": {
-      "n": 21,
-      "ortalama": 28.7471,
-      "p50": 26.2779,
-      "p95": 43.7813,
-      "max": 54.0689
-    },
-    "glm": {
-      "n": 21,
-      "ortalama": 5.589,
-      "p50": 4.28,
-      "p95": 14.34,
-      "max": 17.25
-    }
-  },
-  "uctan_uca": {
-    "ortalama": 35.51,
-    "p50": 36.33,
-    "p95": 55.71
-  }
+  "recall@1": 0.0,
+  "ndcg@1": 0,
+  "recall@3": 0.0,
+  "ndcg@3": 0,
+  "recall@5": 0.0,
+  "ndcg@5": 0,
+  "recall@10": 0.0,
+  "ndcg@10": 0,
+  "mrr": 0,
+  "parent_hit": 0.0,
+  "ortalama_rank": null,
+  "hic_bulunamayan": 0.0,
+  "madde_iceren_soru": 0.0,
+  "judge_calisti": 0,
+  "gecikme": {}
 }
