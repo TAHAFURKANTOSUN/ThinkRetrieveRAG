@@ -6,8 +6,11 @@ Mevcut pipeline'ı olduğu gibi ölçer — ablasyon/karşılaştırma yok.
 ## Üç adım
 
 ```bash
-# 1. Veri seti üret (GLM ile, ~10 dk)
-python tools/bench_generate.py --n 150
+# 0. Hangi belgeler var?
+python tools/bench_generate.py --list-docs
+
+# 1. Veri seti üret — tek bir PDF'ten
+python tools/bench_generate.py --doc "Özel Hukuk" --n 100
 
 # 2. dataset_review.csv'yi aç, kötü soruların keep=0 yap
 
@@ -16,6 +19,36 @@ python tools/bench_run.py --limit 5      # önce küçük dene
 python tools/bench_run.py                # tam koşu
 python tools/bench_report.py
 ```
+
+### Belge seçimi
+
+`--list-docs` index'teki belgeleri chunk sayılarıyla listeler:
+
+```
+BELGE                                                CHUNK
+==================================================================
+Hukukun Temel Kavramları - Notlar.pdf                  412
+Özel Hukuk Ve Hukuk Usulü.pdf                          287
+```
+
+`--doc` tam ad istemiyor; **ad parçası yeter ve Türkçe karakter /
+büyük-küçük harf duyarsız**:
+
+```bash
+--doc "ozel hukuk"      # → Özel Hukuk Ve Hukuk Usulü.pdf
+--doc "NOTLAR"          # → Hukukun Temel Kavramları - Notlar.pdf
+--doc "hukuk"           # → HATA: birden fazla eşleşti, listeler
+```
+
+Seçilen belge `dataset_meta.json`'a yazılır, oradan `summary.json`'a
+ve HTML raporun başlığına taşınır — hangi kapsamda ölçtüğün rapordan
+belli olur.
+
+**Not:** `--doc` verirsen `--n`'i belgenin chunk sayısına göre ayarla.
+287 chunk'lı bir belgeden 150 soru istersen, üstelik 250 karakterin
+altındakiler elenince istediğinden az soru çıkar — script uyarır.
+
+`--doc` vermezsen eski davranış: tüm index'ten örneklenir.
 
 ## Ground truth nereden geliyor
 
@@ -69,6 +102,7 @@ Kopmaya karşı `--resume` var — `results.jsonl`'de olanları atlar.
 
 ```
 benchmark/dataset.jsonl        üretilen sorular
+benchmark/dataset_meta.json    hangi belgeden, kaç soru
 benchmark/dataset_review.csv   elle gözden geçirdiğin dosya
 benchmark/results.jsonl        ham sonuçlar (resume için)
 benchmark/results.csv          tablo

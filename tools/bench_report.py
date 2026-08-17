@@ -385,6 +385,16 @@ summary {{ cursor: pointer; color: var(--muted); font-size: 12.5px;
 
 def rapor_olustur(ozet, satirlar):
 
+    # ---------- kapsam ----------
+    if ozet.get("belge_filtresi"):
+        kapsam_metni = esc(ozet["belge_filtresi"])
+    else:
+        belgeler = ozet.get("sonuclardaki_belgeler") or []
+        kapsam_metni = (
+            f"{len(belgeler)} belge — " + esc(", ".join(belgeler[:4]))
+            if belgeler else "tum index"
+        )
+
     # ---------- stat tile'lar ----------
     statlar = "".join([
         stat(f"%{ozet.get('recall@5', 0)}", "Recall@5",
@@ -574,6 +584,8 @@ def rapor_olustur(ozet, satirlar):
     konfig = tablo(
         ["ayar", "deger"],
         [
+            ("Belge kapsami",
+             ozet.get("belge_filtresi") or "tum index"),
             ("Soru sayisi", ozet.get("gecerli")),
             ("Elenen (elle)", ozet.get("elenen_soru")),
             ("Hatali", ozet.get("hatali")),
@@ -603,6 +615,7 @@ def rapor_olustur(ozet, satirlar):
   <p class="altbaslik">
     Mursit-Large → OpenSearch (hibrit) → BGE Reranker → T1 → GLM Verifier
   </p>
+  <p class="altbaslik"><strong>Kapsam:</strong> {kapsam_metni}</p>
 
   <div class="izgara izgara-4" style="margin-top:20px">{statlar}</div>
 

@@ -1,10 +1,13 @@
 """
 Benchmark veri seti uretir.
 
-    python tools/bench_generate.py --n 150
+    python tools/bench_generate.py --list-docs        # belgeleri gor
+    python tools/bench_generate.py --doc "Ozel Hukuk" --n 150
+    python tools/bench_generate.py --n 150               # tum belgeler
 
 Ne yapar:
     1. OpenSearch'ten rastgele child chunk ceker
+       (--doc verilirse sadece o belgeden)
     2. Her chunk icin GLM'e "bu metinden cevaplanabilecek bir
        hukuk sorusu yaz" der
     3. Soruyu, dogru chunk_id'yi ve metadata'yi kaydeder
@@ -85,12 +88,82 @@ def temiz(text):
     return re.sub(r"\s+", " ", (text or "")).strip()
 
 
-def chunk_cek(client, hedef, min_uzunluk, seed):
-    """Index'ten rastgele child chunk ceker."""
+def belge_listesi(client):
+    """Index'teki belgeleri child chunk sayisiyla birlikte doner."""
+
+    body = {
+        "size": 0,
+        "query": {
+            "bool": {
+                "filter": [{"term": {"chunk_type": "child"}}]
+            }
+        },
+        "aggs": {
+            "belgeler": {
+                "terms": {"field": "document_name", "size": 500}
+            }
+        },
+    }
+
+    response = client.search(index=OPENSEARCH_INDEX, body=body)
+
+    return [
+        (kova["key"], kova["doc_count"])
+        for kova in response["aggregations"]["belgeler"]["buckets"]
+    ]
+
+
+def belge_coz(belgeler, desen):
+    """Kullanicinin verdigi parcayi tam belge adina cevirir.
+
+    Buyuk/kucuk harf ve Turkce karakter duyarsiz eslesme yapar
+    ki "ozel hukuk" yazinca "Özel Hukuk Ve Hukuk Usulü.pdf"
+    bulunabilsin.
+    """
+
+    def sadelestir(metin):
+        cevrim = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosucgiosu")
+        return metin.translate(cevrim).lower()
+
+    hedef = sadelestir(desen)
+
+    tam = [ad for ad, _ in belgeler if sadelestir(ad) == hedef]
+
+    if tam:
+        return tam[0]
+
+    kismi = [ad for ad, _ in belgeler if hedef in sadelestir(ad)]
+
+    if len(kismi) == 1:
+        return kismi[0]
+
+    if not kismi:
+        raise SystemExit(
+            f"'{desen}' ile eslesen belge yok.\n\n"
+            "Mevcut belgeler:\n"
+            + "\n".join(f"  {ad}  ({n} chunk)" for ad, n in belgeler)
+        )
+
+    raise SystemExit(
+        f"'{desen}' birden fazla belgeyle eslesti, daha belirgin yaz:\n"
+        + "\n".join(f"  {ad}" for ad in kismi)
+    )
+
+
+def chunk_cek(client, hedef, min_uzunluk, seed, belge=None):
+    """Index'ten rastgele child chunk ceker.
+
+    belge verilirse sadece o belgeden.
+    """
+
+    filtreler = [{"term": {"chunk_type": "child"}}]
+
+    if belge:
+        filtreler.append({"term": {"document_name": belge}})
 
     # function_score + random_score ile ornekleme
     body = {
-        "size": hedef * 3,          # elenecekler icin pay
+        "size": hedef * 4,          # elenecekler icin pay
         "_source": [
             "chunk_id", "parent_id", "document_id",
             "document_name", "page", "section", "text",
@@ -98,11 +171,7 @@ def chunk_cek(client, hedef, min_uzunluk, seed):
         "query": {
             "function_score": {
                 "query": {
-                    "bool": {
-                        "filter": [
-                            {"term": {"chunk_type": "child"}}
-                        ]
-                    }
+                    "bool": {"filter": filtreler}
                 },
                 "random_score": {"seed": seed, "field": "_seq_no"},
             }
@@ -191,11 +260,49 @@ def main():
     parser.add_argument("--min-chars", type=int, default=250,
                         help="chunk icin en az karakter")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--doc", default=None,
+                        help="sadece bu belgeden uret "
+                             "(ad parcasi yeter, orn: 'Ozel Hukuk')")
+    parser.add_argument("--list-docs", action="store_true",
+                        help="index'teki belgeleri listele ve cik")
     args = parser.parse_args()
 
     random.seed(args.seed)
 
     os.makedirs(OUT_DIR, exist_ok=True)
+
+    client = get_client()
+
+    if not client.indices.exists(index=OPENSEARCH_INDEX):
+        raise SystemExit(f"'{OPENSEARCH_INDEX}' index'i yok.")
+
+    belgeler = belge_listesi(client)
+
+    # ----------------------------------------------------------
+    # --list-docs
+    # ----------------------------------------------------------
+
+    if args.list_docs:
+
+        if not belgeler:
+            raise SystemExit("Index'te hic belge yok.")
+
+        print("=" * 66)
+        print(f"{'BELGE':<48}{'CHUNK':>10}")
+        print("=" * 66)
+
+        for ad, sayi in belgeler:
+            print(f"{ad:<48}{sayi:>10}")
+
+        print("=" * 66)
+        print(f"{'TOPLAM':<48}{sum(n for _, n in belgeler):>10}")
+        print()
+        print("Tek belgeden uretmek icin:")
+        if belgeler:
+            ornek = belgeler[0][0].split(".")[0][:20]
+            print(f'  python tools/bench_generate.py --doc "{ornek}" --n 100')
+
+        return
 
     if not glm_client.is_enabled():
         raise SystemExit(
@@ -204,27 +311,46 @@ def main():
             "Once test et: python tools/check_glm.py"
         )
 
-    client = get_client()
+    # ----------------------------------------------------------
+    # Belge filtresi
+    # ----------------------------------------------------------
 
-    if not client.indices.exists(index=OPENSEARCH_INDEX):
-        raise SystemExit(f"'{OPENSEARCH_INDEX}' index'i yok.")
+    secili_belge = None
 
-    toplam = client.count(
-        index=OPENSEARCH_INDEX,
-        body={"query": {"term": {"chunk_type": "child"}}},
-    )["count"]
+    if args.doc:
+        secili_belge = belge_coz(belgeler, args.doc)
+        mevcut = dict(belgeler).get(secili_belge, 0)
+        print(f"Belge      : {secili_belge}")
+        print(f"Chunk      : {mevcut}")
+    else:
+        print(f"Belge      : TUMU ({len(belgeler)} belge)")
 
-    print(f"Index'te {toplam} child chunk var.")
+    toplam = (
+        dict(belgeler).get(secili_belge, 0)
+        if secili_belge
+        else sum(n for _, n in belgeler)
+    )
+
+    if toplam == 0:
+        raise SystemExit("Secilen kapsamda hic child chunk yok.")
 
     if toplam < args.n:
+        print()
         print(
-            f"UYARI: {args.n} soru istendi ama {toplam} chunk var. "
-            f"{toplam} ile devam ediliyor."
+            f"UYARI: {args.n} soru istendi ama kapsamda {toplam} "
+            f"chunk var.\n"
+            f"       Ustelik {args.min_chars} karakterin altindakiler "
+            "elenecek,\n"
+            "       yani soru sayisi bundan da az olacak."
         )
 
-    print(f"{args.n} chunk cekiliyor (min {args.min_chars} karakter)...")
+    print(f"Hedef      : {args.n} soru")
+    print()
+    print(f"Chunk cekiliyor (min {args.min_chars} karakter)...")
 
-    chunklar = chunk_cek(client, args.n, args.min_chars, args.seed)
+    chunklar = chunk_cek(
+        client, args.n, args.min_chars, args.seed, secili_belge
+    )
 
     print(f"{len(chunklar)} uygun chunk secildi.")
     print()
@@ -296,9 +422,35 @@ def main():
                 k: kayit.get(k) for k in writer.fieldnames
             })
 
+    # ------------------------------------------------------------
+    # Meta - hangi kapsamda uretildi
+    # ------------------------------------------------------------
+
+    kapsanan = sorted({
+        k["beklenen_belge"] for k in kayitlar if k.get("beklenen_belge")
+    })
+
+    meta = {
+        "belge_filtresi": secili_belge,
+        "kapsanan_belgeler": kapsanan,
+        "soru_sayisi": len(kayitlar),
+        "istenen": args.n,
+        "min_chars": args.min_chars,
+        "seed": args.seed,
+        "atlanan": hatalar,
+    }
+
+    with open(os.path.join(OUT_DIR, "dataset_meta.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+
     print()
     print("=" * 70)
     print(f"{len(kayitlar)} soru uretildi, {hatalar} atlandi")
+    if secili_belge:
+        print(f"Kaynak belge: {secili_belge}")
+    else:
+        print(f"Kapsanan belge: {len(kapsanan)}")
     print("=" * 70)
     print(f"  {jsonl_yol}")
     print(f"  {csv_yol}")

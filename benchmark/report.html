@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG Benchmark Raporu</title>
+<style>:root {
+  color-scheme: light;
+  --surface-1: #fcfcfb;
+  --plane: #f9f9f7;
+  --text-primary: #0b0b0b;
+  --text-secondary: #52514e;
+  --muted: #898781;
+  --grid: #e1e0d9;
+  --axis: #c3c2b7;
+  --border: rgba(11,11,11,0.10);
+  --series-1: #2a78d6;
+  --good: #0ca30c;
+  --warning: #fab219;
+  --critical: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+  --surface-1: #1a1a19;
+  --plane: #0d0d0d;
+  --text-primary: #ffffff;
+  --text-secondary: #c3c2b7;
+  --muted: #898781;
+  --grid: #2c2c2a;
+  --axis: #383835;
+  --border: rgba(255,255,255,0.10);
+  --series-1: #3987e5;
+  --good: #0ca30c;
+  --warning: #fab219;
+  --critical: #d03b3b;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-1: #1a1a19;
+  --plane: #0d0d0d;
+  --text-primary: #ffffff;
+  --text-secondary: #c3c2b7;
+  --muted: #898781;
+  --grid: #2c2c2a;
+  --axis: #383835;
+  --border: rgba(255,255,255,0.10);
+  --series-1: #3987e5;
+  --good: #0ca30c;
+  --warning: #fab219;
+  --critical: #d03b3b;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 32px 24px 64px;
+  background: var(--plane);
+  color: var(--text-primary);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.sayfa { max-width: 1120px; margin: 0 auto; }
+
+h1 { font-size: 25px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 40px 0 14px; }
+h3 { font-size: 14px; margin: 0 0 12px; font-weight: 600; }
+
+.altbaslik { color: var(--text-secondary); margin: 0 0 8px; }
+
+.tema {
+  position: fixed; top: 16px; right: 16px;
+  background: var(--surface-1); color: var(--text-secondary);
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px;
+}
+
+.kart {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px 20px;
+}
+
+.izgara { display: grid; gap: 16px; }
+.izgara-2 { grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); }
+.izgara-4 { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+
+.stat {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+.stat-deger { font-size: 30px; font-weight: 600; line-height: 1.15; }
+.stat-etiket { color: var(--text-secondary); font-size: 13px; margin-top: 2px; }
+.stat-alt { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+.chart { width: 100%; height: auto; display: block; overflow: visible; }
+.tick, .etiket { fill: var(--muted); font-size: 11px; }
+.deger { fill: var(--text-secondary); font-size: 11px; font-weight: 600; }
+.yigin-deger { fill: #ffffff; font-size: 12px; font-weight: 600; }
+.bar { transition: opacity .12s; }
+.bar:hover { opacity: .78; cursor: default; }
+.bos { color: var(--muted); font-style: italic; }
+
+.efsane { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; }
+.efsane span { display: inline-flex; align-items: center; gap: 6px;
+  color: var(--text-secondary); font-size: 12.5px; }
+.nokta { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12.5px;
+  font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 10px;
+  border-bottom: 1px solid var(--grid); }
+th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+td { color: var(--text-secondary); }
+
+details { margin-top: 14px; }
+summary { cursor: pointer; color: var(--muted); font-size: 12.5px;
+  user-select: none; }
+.kaydir { max-height: 460px; overflow: auto; margin-top: 10px; }
+
+#ipucu {
+  position: fixed; pointer-events: none; opacity: 0;
+  background: var(--text-primary); color: var(--surface-1);
+  padding: 5px 9px; border-radius: 6px; font-size: 12px;
+  transition: opacity .1s; z-index: 10; white-space: nowrap;
+}
+
+.not { color: var(--muted); font-size: 12.5px; margin-top: 10px; }
+</style>
+</head><body>
+<button class="tema" onclick="temaDegistir()">Tema</button>
+<div id="ipucu"></div>
+
+<div class="sayfa">
+
+  <h1>RAG Benchmark Raporu</h1>
+  <p class="altbaslik">
+    Mursit-Large → OpenSearch (hibrit) → BGE Reranker → T1 → GLM Verifier
+  </p>
+  <p class="altbaslik"><strong>Kapsam:</strong> Özel Hukuk Ve Hukuk Usulü.pdf</p>
+
+  <div class="izgara izgara-4" style="margin-top:20px"><div class="stat">
+      <div class="stat-deger">%90.5</div>
+      <div class="stat-etiket">Recall@5</div>
+      <div class="stat-alt">dogru chunk ilk 5 icinde</div>
+    </div><div class="stat">
+      <div class="stat-deger">0.9048</div>
+      <div class="stat-etiket">MRR</div>
+      <div class="stat-alt">ortalama karsilikli sira</div>
+    </div><div class="stat">
+      <div class="stat-deger">%85.7</div>
+      <div class="stat-etiket">Grounded</div>
+      <div class="stat-alt">GLM: kaynaklarla destekli</div>
+    </div><div class="stat">
+      <div class="stat-deger">36.33 sn</div>
+      <div class="stat-etiket">Uctan uca p50</div>
+      <div class="stat-alt">retrieval + T1 + GLM</div>
+    </div></div>
+
+  <h2>Retrieval</h2>
+  <div class="izgara izgara-2">
+    <div class="kart">
+      <h3>Recall@k — dogru chunk ilk k icinde mi</h3>
+      <svg viewBox="0 0 520 230" role="img" class="chart"><line x1="44" y1="196.0" x2="508" y2="196.0" stroke="var(--grid)" stroke-width="1"/><text x="36" y="200.0" text-anchor="end" class="tick">0</text><line x1="44" y1="153.5" x2="508" y2="153.5" stroke="var(--grid)" stroke-width="1"/><text x="36" y="157.5" text-anchor="end" class="tick">25</text><line x1="44" y1="111.0" x2="508" y2="111.0" stroke="var(--grid)" stroke-width="1"/><text x="36" y="115.0" text-anchor="end" class="tick">50</text><line x1="44" y1="68.5" x2="508" y2="68.5" stroke="var(--grid)" stroke-width="1"/><text x="36" y="72.5" text-anchor="end" class="tick">75</text><line x1="44" y1="26.0" x2="508" y2="26.0" stroke="var(--grid)" stroke-width="1"/><text x="36" y="30.0" text-anchor="end" class="tick">100</text><rect x="71.0" y="42.2" width="62.0" height="153.8" rx="4" fill="var(--series-1)" class="bar" data-tip="@1: 90.5%"/><text x="102.0" y="35.2" text-anchor="middle" class="deger">90.5%</text><text x="102.0" y="218" text-anchor="middle" class="etiket">@1</text><rect x="187.0" y="42.2" width="62.0" height="153.8" rx="4" fill="var(--series-1)" class="bar" data-tip="@3: 90.5%"/><text x="218.0" y="35.2" text-anchor="middle" class="deger">90.5%</text><text x="218.0" y="218" text-anchor="middle" class="etiket">@3</text><rect x="303.0" y="42.2" width="62.0" height="153.8" rx="4" fill="var(--series-1)" class="bar" data-tip="@5: 90.5%"/><text x="334.0" y="35.2" text-anchor="middle" class="deger">90.5%</text><text x="334.0" y="218" text-anchor="middle" class="etiket">@5</text><rect x="419.0" y="42.2" width="62.0" height="153.8" rx="4" fill="var(--series-1)" class="bar" data-tip="@10: 90.5%"/><text x="450.0" y="35.2" text-anchor="middle" class="deger">90.5%</text><text x="450.0" y="218" text-anchor="middle" class="etiket">@10</text><line x1="44" y1="196" x2="508" y2="196" stroke="var(--axis)" stroke-width="1"/></svg>
+      <details><summary>Tablo gorunumu</summary><table class=""><thead><tr><th>k</th><th>Recall</th><th>NDCG</th></tr></thead><tbody><tr><td>@1</td><td>%90.5</td><td>0.9048</td></tr><tr><td>@3</td><td>%90.5</td><td>0.9048</td></tr><tr><td>@5</td><td>%90.5</td><td>0.9048</td></tr><tr><td>@10</td><td>%90.5</td><td>0.9048</td></tr></tbody></table></details>
+    </div>
+    <div class="kart">
+      <h3>Dogru chunk hangi sirada bulundu</h3>
+      <svg viewBox="0 0 520 230" role="img" class="chart"><line x1="44" y1="196.0" x2="508" y2="196.0" stroke="var(--grid)" stroke-width="1"/><text x="36" y="200.0" text-anchor="end" class="tick">0</text><line x1="44" y1="153.5" x2="508" y2="153.5" stroke="var(--grid)" stroke-width="1"/><text x="36" y="157.5" text-anchor="end" class="tick">14</text><line x1="44" y1="111.0" x2="508" y2="111.0" stroke="var(--grid)" stroke-width="1"/><text x="36" y="115.0" text-anchor="end" class="tick">28</text><line x1="44" y1="68.5" x2="508" y2="68.5" stroke="var(--grid)" stroke-width="1"/><text x="36" y="72.5" text-anchor="end" class="tick">41</text><line x1="44" y1="26.0" x2="508" y2="26.0" stroke="var(--grid)" stroke-width="1"/><text x="36" y="30.0" text-anchor="end" class="tick">55</text><rect x="59.5" y="48.2" width="46.4" height="147.8" rx="4" fill="var(--series-1)" class="bar" data-tip="1: 48"/><text x="82.7" y="41.2" text-anchor="middle" class="deger">48</text><text x="82.7" y="218" text-anchor="middle" class="etiket">1</text><rect x="136.8" y="192.9" width="46.4" height="3.1" rx="4" fill="var(--series-1)" class="bar" data-tip="2: 1"/><text x="160.0" y="185.9" text-anchor="middle" class="deger">1</text><text x="160.0" y="218" text-anchor="middle" class="etiket">2</text><rect x="214.1" y="196.0" width="46.4" height="1.0" rx="4" fill="var(--series-1)" class="bar" data-tip="3: 0"/><text x="237.3" y="189.0" text-anchor="middle" class="deger">0</text><text x="237.3" y="218" text-anchor="middle" class="etiket">3</text><rect x="291.5" y="196.0" width="46.4" height="1.0" rx="4" fill="var(--series-1)" class="bar" data-tip="4-5: 0"/><text x="314.7" y="189.0" text-anchor="middle" class="deger">0</text><text x="314.7" y="218" text-anchor="middle" class="etiket">4-5</text><rect x="368.8" y="196.0" width="46.4" height="1.0" rx="4" fill="var(--series-1)" class="bar" data-tip="6-10: 0"/><text x="392.0" y="189.0" text-anchor="middle" class="deger">0</text><text x="392.0" y="218" text-anchor="middle" class="etiket">6-10</text><rect x="446.1" y="168.3" width="46.4" height="27.7" rx="4" fill="var(--muted)" class="bar" data-tip="bulunamadi: 9"/><text x="469.3" y="161.3" text-anchor="middle" class="deger">9</text><text x="469.3" y="218" text-anchor="middle" class="etiket">bulunamadi</text><line x1="44" y1="196" x2="508" y2="196" stroke="var(--axis)" stroke-width="1"/></svg>
+      <p class="not">Gri sutun: dogru chunk dondurulen sonuclarda hic yok.</p>
+    </div>
+  </div>
+
+    <h2>Cevap kalitesi</h2>
+    <div class="izgara izgara-2">
+      <div class="kart">
+        <h3>GLM verdict dagilimi</h3>
+        <svg viewBox="0 0 520 54" role="img" class="chart"><rect x="0.0" y="8" width="394.2" height="26" rx="4" fill="var(--good)" class="bar" data-tip="✓ PASS: %76.2"/><text x="197.1" y="26" text-anchor="middle" class="yigin-deger">%76.2</text><rect x="396.2" y="8" width="121.8" height="26" rx="4" fill="var(--warning)" class="bar" data-tip="! NEED_REVISION: %23.8"/><text x="457.1" y="26" text-anchor="middle" class="yigin-deger">%23.8</text></svg>
+        <div class="efsane"><span><i class="nokta" style="background:var(--good)"></i>✓ PASS — %76.2</span><span><i class="nokta" style="background:var(--warning)"></i>! NEED_REVISION — %23.8</span><span><i class="nokta" style="background:var(--critical)"></i>✕ FAIL — %0.0</span></div>
+        <p class="not">21 cevap yargilandi.
+        Renkler ikon ve etiketle birlikte veriliyor.</p>
+      </div>
+      <div class="kart">
+        <h3>Groundedness</h3>
+        <table class=""><thead><tr><th>olcut</th><th>oran</th></tr></thead><tbody><tr><td>Grounded</td><td>%85.7</td></tr><tr><td>Hallucination</td><td>%9.5</td></tr><tr><td>Contradiction</td><td>%4.8</td></tr><tr><td>Ortalama confidence</td><td>0.965</td></tr></tbody></table>
+      </div>
+    </div>
+
+    <h2>Gecikme</h2>
+    <p class="altbaslik">Yerel asamalar milisaniye, uzak model
+    cagrilari saniye olceginde — ayni eksende cizilmiyorlar.</p>
+    <div class="izgara izgara-2">
+      <div class="kart">
+        <h3>Yerel asamalar (milisaniye)</h3>
+        <svg viewBox="0 0 520 168" role="img" class="chart"><text x="108" y="26" text-anchor="end" class="etiket">embedding</text><rect x="118" y="15" width="22.2" height="14" rx="4" fill="var(--series-1)" class="bar" data-tip="embedding — p50 23.6ms · p95 326.6ms"/><line x1="425.1" y1="12" x2="425.1" y2="32" stroke="var(--surface-1)" stroke-width="4"/><line x1="425.1" y1="12" x2="425.1" y2="32" stroke="var(--text-secondary)" stroke-width="2"/><text x="470" y="26" class="deger">23.6ms</text><text x="108" y="56" text-anchor="end" class="etiket">vector_search</text><rect x="118" y="45" width="6.4" height="14" rx="4" fill="var(--series-1)" class="bar" data-tip="vector_search — p50 6.8ms · p95 12.7ms"/><line x1="129.9" y1="42" x2="129.9" y2="62" stroke="var(--surface-1)" stroke-width="4"/><line x1="129.9" y1="42" x2="129.9" y2="62" stroke="var(--text-secondary)" stroke-width="2"/><text x="470" y="56" class="deger">6.8ms</text><text x="108" y="86" text-anchor="end" class="etiket">bm25_search</text><rect x="118" y="75" width="5.7" height="14" rx="4" fill="var(--series-1)" class="bar" data-tip="bm25_search — p50 6.1ms · p95 8.9ms"/><line x1="126.4" y1="72" x2="126.4" y2="92" stroke="var(--surface-1)" stroke-width="4"/><line x1="126.4" y1="72" x2="126.4" y2="92" stroke="var(--text-secondary)" stroke-width="2"/><text x="470" y="86" class="deger">6.1ms</text><text x="108" y="116" text-anchor="end" class="etiket">fusion</text><rect x="118" y="105" width="2.0" height="14" rx="4" fill="var(--series-1)" class="bar" data-tip="fusion — p50 0.1ms · p95 0.2ms"/><line x1="118.2" y1="102" x2="118.2" y2="122" stroke="var(--surface-1)" stroke-width="4"/><line x1="118.2" y1="102" x2="118.2" y2="122" stroke="var(--text-secondary)" stroke-width="2"/><text x="470" y="116" class="deger">0.1ms</text><text x="108" y="146" text-anchor="end" class="etiket">parent_fetch</text><rect x="118" y="135" width="4.3" height="14" rx="4" fill="var(--series-1)" class="bar" data-tip="parent_fetch — p50 4.6ms · p95 8.8ms"/><line x1="126.3" y1="132" x2="126.3" y2="152" stroke="var(--surface-1)" stroke-width="4"/><line x1="126.3" y1="132" x2="126.3" y2="152" stroke="var(--text-secondary)" stroke-width="2"/><text x="470" y="146" class="deger">4.6ms</text></svg>
+        <div class="efsane">
+        <span><i class="nokta" style="background:var(--series-1)"></i>p50 (dolgu)</span>
+        <span><i class="nokta" style="background:var(--text-secondary);
+          width:3px;height:12px;border-radius:1px"></i>p95 (cizgi)</span>
+      </div>
+        <p class="not">Toplam p50: 41 ms —
+        uctan uca surenin ihmal edilebilir kismi.</p>
+      </div>
+      <div class="kart">
+        <h3>Uzak model cagrilari (saniye)</h3>
+        <svg viewBox="0 0 520 108" role="img" class="chart"><text x="108" y="26" text-anchor="end" class="etiket">rerank</text><rect x="118" y="15" width="7.5" height="14" rx="4" fill="var(--series-1)" class="bar" data-tip="rerank — p50 1.07s · p95 1.31s"/><line x1="127.2" y1="12" x2="127.2" y2="32" stroke="var(--surface-1)" stroke-width="4"/><line x1="127.2" y1="12" x2="127.2" y2="32" stroke="var(--text-secondary)" stroke-width="2"/><text x="470" y="26" class="deger">1.07s</text><text x="108" y="56" text-anchor="end" class="etiket">t1</text><rect x="118" y="45" width="184.3" height="14" rx="4" fill="var(--series-1)" class="bar" data-tip="t1 — p50 26.28s · p95 43.78s"/><line x1="425.1" y1="42" x2="425.1" y2="62" stroke="var(--surface-1)" stroke-width="4"/><line x1="425.1" y1="42" x2="425.1" y2="62" stroke="var(--text-secondary)" stroke-width="2"/><text x="470" y="56" class="deger">26.28s</text><text x="108" y="86" text-anchor="end" class="etiket">glm</text><rect x="118" y="75" width="30.0" height="14" rx="4" fill="var(--series-1)" class="bar" data-tip="glm — p50 4.28s · p95 14.34s"/><line x1="218.6" y1="72" x2="218.6" y2="92" stroke="var(--surface-1)" stroke-width="4"/><line x1="218.6" y1="72" x2="218.6" y2="92" stroke="var(--text-secondary)" stroke-width="2"/><text x="470" y="86" class="deger">4.28s</text></svg>
+        <div class="efsane">
+        <span><i class="nokta" style="background:var(--series-1)"></i>p50 (dolgu)</span>
+        <span><i class="nokta" style="background:var(--text-secondary);
+          width:3px;height:12px;border-radius:1px"></i>p95 (cizgi)</span>
+      </div>
+        <p class="not">Toplam p50: 31.6 sn —
+        darbogaz burada.</p>
+      </div>
+    </div>
+    <div class="kart" style="margin-top:16px">
+      <h3>Tum asamalar</h3>
+      <div class="kaydir"><table class=""><thead><tr><th>asama</th><th>ort</th><th>p50</th><th>p95</th><th>max</th><th>n</th></tr></thead><tbody><tr><td>embedding</td><td>0.0882</td><td>0.0236</td><td>0.3266</td><td>0.9976</td><td>21</td></tr><tr><td>vector_search</td><td>0.0086</td><td>0.0068</td><td>0.0127</td><td>0.0215</td><td>21</td></tr><tr><td>bm25_search</td><td>0.0065</td><td>0.0061</td><td>0.0089</td><td>0.0112</td><td>21</td></tr><tr><td>fusion</td><td>0.0001</td><td>0.0001</td><td>0.0002</td><td>0.0002</td><td>21</td></tr><tr><td>rerank</td><td>1.0621</td><td>1.072</td><td>1.3079</td><td>1.706</td><td>21</td></tr><tr><td>parent_fetch</td><td>0.0054</td><td>0.0046</td><td>0.0088</td><td>0.0098</td><td>21</td></tr><tr><td>t1</td><td>28.7471</td><td>26.2779</td><td>43.7813</td><td>54.0689</td><td>21</td></tr><tr><td>glm</td><td>5.589</td><td>4.28</td><td>14.34</td><td>17.25</td><td>21</td></tr></tbody></table></div>
+    </div>
+
+  <h2>Konfigurasyon</h2>
+  <div class="kart"><table class=""><thead><tr><th>ayar</th><th>deger</th></tr></thead><tbody><tr><td>Belge kapsami</td><td>Özel Hukuk Ve Hukuk Usulü.pdf</td></tr><tr><td>Soru sayisi</td><td>21</td></tr><tr><td>Elenen (elle)</td><td>0</td></tr><tr><td>Hatali</td><td>37</td></tr><tr><td>top_k</td><td>5</td></tr><tr><td>Parent hit</td><td>%90.5</td></tr><tr><td>Hic bulunamayan</td><td>%9.5</td></tr><tr><td>Ortalama rank</td><td>1.0</td></tr><tr><td>Madde iceren soru</td><td>%9.5</td></tr><tr><td>Ortalama ortak aday</td><td>7.5</td></tr></tbody></table></div>
+
+  <h2>Soru bazinda sonuclar</h2>
+  <div class="kart">
+    <div class="kaydir">
+      <table class=""><thead><tr><th>id</th><th>soru</th><th>rank</th><th>parent</th><th>verdict</th><th>conf</th><th>T1 sn</th></tr></thead><tbody><tr><td>q0001</td><td>Mesleki ve teknik eğitim kurumlarındaki öğrencilere rehberlik etmek amacıyla hazırlanan öğ</td><td>1</td><td>evet</td><td>PASS</td><td>1.0</td><td>15.5</td></tr><tr><td>q0003</td><td>Özel Hukuk ve Hukuk Usulü modülünü alabilmek için önceden hangi modülü tamamlamış olmak ge</td><td>1</td><td>evet</td><td>PASS</td><td>0.98</td><td>20.1</td></tr><tr><td>q0004</td><td>Kişilerin hak sahibi olabilmesi bakımından dil, din ve ırk gibi unsurların gözetilmediği e</td><td>1</td><td>evet</td><td>PASS</td><td>0.98</td><td>32.7</td></tr><tr><td>q0005</td><td>Hukukun Kamu Hukuku ve Özel Hukuk olarak ikiye ayrılmasında Roma hukukçuları, kişi ile dev</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0007</td><td>Devletin taraf olduğu hukuki ilişkilerin kamu hukuku kapsamına girebilmesi için hangi şart</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0009</td><td>5718 sayılı Milletlerarası Özel Hukuk ve Usul Hukuku Hakkında Kanun kapsamında, yabancı hu</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0010</td><td>Özel hukukta da geçerli olan ve ispatı gerektirmeyen genel hukuk ilkelerinin temel özellik</td><td>1</td><td>evet</td><td>PASS</td><td>0.96</td><td>54.1</td></tr><tr><td>q0012</td><td>Medeni Kanun&#x27;un başlangıç bölümünde yer alan ilkelere göre, kanunda bir boşluk bulunması h</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0013</td><td>Ortak bir amaca ulaşmak için bir araya gelen insanların mallarını ve faaliyetlerini bu ama</td><td>1</td><td>evet</td><td>PASS</td><td>0.98</td><td>32.3</td></tr><tr><td>q0014</td><td>Türk Medeni Kanunu&#x27;nun Aile Hukuku bölümünde yer alan birinci ve ikinci kısımdaki maddeler</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0015</td><td>1926 tarihli Borçlar Kanunu çerçevesinde, sözleşmenin ana unsurlarında mutabık kalan fakat</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0016</td><td>Eşya hukuku kapsamında mülkiyet hakkı dışında kalan sınırlı ayni haklar hangileridir?</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0017</td><td>Türk Ticaret Kanunu&#x27;nun 11. maddesinin 1. fıkrasına göre hangi müesseseler ticari işletme </td><td>1</td><td>evet</td><td>PASS</td><td>0.95</td><td>19.4</td></tr><tr><td>q0018</td><td>Ticaret Kanunu&#x27;nun 137. maddesi uyarınca ticaret şirketlerinin tüzel kişiliğe sahip olması</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0019</td><td>Kıymetli evrak niteliğindeki bir senette, borçlunun belgeyi teslim almadan borcunu ödemesi</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0020</td><td>Türk Ticaret Kanunu&#x27;na göre deniz ticareti hangi alt başlıklar altında düzenlenmektedir?</td><td>1</td><td>evet</td><td>PASS</td><td>1.0</td><td>21.2</td></tr><tr><td>q0021</td><td>Mülteci kavramı, vatandaşı olduğu devlette meydana gelen hangi tür olaylar sonucunda o dev</td><td>1</td><td>evet</td><td>PASS</td><td>0.99</td><td>18.8</td></tr><tr><td>q0022</td><td>Türkiye&#x27;ye yerleşmek amacıyla dışarıdan gelen ve Türk kültürüne bağlı kişilerin hukuki tan</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0023</td><td>Vatandaşlığın kazanılması veya kaybedilmesine ilişkin idari kararların yargısal denetimi h</td><td>1</td><td>evet</td><td>PASS</td><td>1.0</td><td>26.3</td></tr><tr><td>q0025</td><td>Bireylerin zararlarını tek başına üstlenmek yerine birleşerek karşılamaları sonucunda orta</td><td>1</td><td>evet</td><td>PASS</td><td>1.0</td><td>39.3</td></tr><tr><td>q0027</td><td>Hukuk Usulü Muhakemeleri Kanunu&#x27;na göre, yetkili mahkemenin bir davaya bakmasına fiili vey</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0028</td><td>Hukuk usulünde nihai kararlar için kabul edilen kanun yolları nelerdir?</td><td>1</td><td>evet</td><td>NEED_REVISION</td><td>0.88</td><td>37.1</td></tr><tr><td>q0029</td><td>1927 tarihli Hukuk Usul-ü Muhakemeleri Kanunu, hangi hukuk dalının başlıca kaynağını oluşt</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0030</td><td>5271 sayılı Ceza Muhakemesi Kanunu&#x27;nun temel amacı nedir?</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0031</td><td>İcra memurlarının işlemlerine karşı ilgililerin yapacağı itiraz ve şikayetleri inceleyerek</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0032</td><td>Yetkili bir merci tarafından konularak yürürlüğe giren tüm hukuk kurallarına topluca ne is</td><td>1</td><td>evet</td><td>PASS</td><td>0.98</td><td>35.9</td></tr><tr><td>q0033</td><td>Yönetmeliklerin kanuna aykırı olduğu iddiası hangi mercilerde ileri sürülebilir?</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0034</td><td>Başkasına ait bir arazide bağ yetiştirme anlamına gelen ve Ege bölgesinde uygulanan örf ve</td><td>1</td><td>evet</td><td>PASS</td><td>1.0</td><td>21.4</td></tr><tr><td>q0035</td><td>Hukuk Usulü Muhakemeleri Kanunu&#x27;nun 8. maddesi uyarınca sulh hukuk mahkemelerinin görev al</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0036</td><td>Borçlar Kanunu&#x27;nun 91 ve 92&#x27;nci maddelerinde mahkeme veya hakime verilen işler hangi mahke</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0037</td><td>Aile mahkemeleri ilgili kanunun 2. maddesine göre hangi nüfus büyüklüğüne sahip ilçelerde </td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0038</td><td>Kira sözleşmesinden kaynaklanan tahliye talepleri ile mirasçılık belgesi düzenlenmesi işle</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0039</td><td>Davacı, dava dilekçesinde dava konusunun miktar veya değerini belirtmekten kaçınırsa dava </td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0040</td><td>HUMK kapsamında yazı işleri müdürleri, bilirkişi raporu mahkeme kalemine verildiğinde bu r</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0041</td><td>HUMK&#x27;un 130. maddesi uyarınca mahkeme kaleminde saklanacak olan çekişmeli senet ve durumun</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0042</td><td>Hüküm kesinleşmeden önce delil olarak sunulan belgenin aslını geri almak isteyen kişilere </td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0043</td><td>İdari işler müdürleri, 5018 sayılı Kamu Mali Yönetimi ve Kontrol Kanunu kapsamında ve Taşı</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0044</td><td>Zabıt kâtipleri, tebligat yapılırken Tebligat Kanunu&#x27;nun 23. maddesi uyarınca tutanağa yaz</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0045</td><td>Mübaşirlerin duruşma sırasında koridorda bekleyen tarafları ve şahitleri mahkeme salonuna </td><td>1</td><td>evet</td><td>PASS</td><td>0.95</td><td>25.3</td></tr><tr><td>q0047</td><td>Hâkimin davacının talebini yerinde bulması halinde verdiği, davanın dayandığı hakkın varlı</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0048</td><td>İki kişi arasında devam eden bir davada, dava konusu olan şey veya hak üzerinde kısmen vey</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0049</td><td>Hukuk Usulü Muhakemeleri Kanunu&#x27;nun delil sistemine göre deliller kaç kategoriye ayrılmakt</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0050</td><td>Maddi anlamda kesin hüküm itirazında bulunabilmek için birinci dava ile ikinci davanın han</td><td>1</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0051</td><td>İstinaf kanun yolunun temyiz kanun yoluna göre en belirgin ayırıcı özelliği nedir?</td><td>1</td><td>evet</td><td>NEED_REVISION</td><td>0.9</td><td>26.6</td></tr><tr><td>q0052</td><td>2208 sayılı Hâkimler ve Savcılar Kanununa tabi olan ve suç haberinin kendisine ulaşmasıyla</td><td>1</td><td>evet</td><td>PASS</td><td>1.0</td><td>43.8</td></tr><tr><td>q0054</td><td>Danıştayın incelemesinden geçtikten sonra Bakanlar Kurulu tarafından çıkarılan ve Cumhurba</td><td>1</td><td>evet</td><td>NEED_REVISION</td><td>0.98</td><td>24.6</td></tr><tr><td>q0056</td><td>Hukuki ilişkilerin düzenlenmesinde yardımcı olan, aynı zamanda hem kamu hizmeti hem de ser</td><td>1</td><td>evet</td><td>PASS</td><td>1.0</td><td>33.0</td></tr><tr><td>q0058</td><td>ÖZTAN Bilge&#x27;nin kaleme aldığı Medeni Hukukun Temel Kavramları adlı eser hangi yayınevi tar</td><td>1</td><td>evet</td><td>PASS</td><td>1.0</td><td>19.4</td></tr><tr><td>q0057</td><td>Başbakanlık, Bakanlıklar ve kamu tüzel kişilerinin, görev alanlarını ilgilendiren kanun ve</td><td>2</td><td>evet</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0002</td><td>İkinci öğrenme faaliyetinin başladığı sayfa numarası kaçtır?</td><td>-</td><td>hayir</td><td>NEED_REVISION</td><td>0.88</td><td>14.4</td></tr><tr><td>q0006</td><td>Devletin bir kişiyle olan ilişkisinde kamu gücünün sahibi sıfatıyla yer alıp almadığını be</td><td>-</td><td>hayir</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0008</td><td>Karma nitelikteki hukuk dalları arasında hangi hukuk alanları sayılmaktadır?</td><td>-</td><td>hayir</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0011</td><td>İyi niyet ilkesi gibi genel hukuk ilkelerinin değişmesinin söz konusu olmamasının gerekçes</td><td>-</td><td>hayir</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0024</td><td>Özel hukukun tanımını yapmak, temel ilkelerini ve alt dallarını açıklayabilmek için hangi </td><td>-</td><td>hayir</td><td>NEED_REVISION</td><td>0.85</td><td>42.7</td></tr><tr><td>q0026</td><td>Devletlerin aynı konuyla ilgili olarak farklı hukuki düzenlemeler getirmesinden kaynaklana</td><td>-</td><td>hayir</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0046</td><td>Hak sahibinin hakkının korunması amacıyla devletin yargı organına başvurma yetkisi ne olar</td><td>-</td><td>hayir</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0053</td><td>Hukuk Usulünü öğrenme aşamasında HUMK&#x27;tan yararlanılarak hangi kavramın açıklanması öneril</td><td>-</td><td>hayir</td><td>-</td><td>-</td><td>-</td></tr><tr><td>q0055</td><td>Tartışmalı hukuki konularda hukuk bilginlerinin ileri sürdüğü görüş, düşünce ve kanaatlere</td><td>-</td><td>hayir</td><td>-</td><td>-</td><td>-</td></tr></tbody></table>
+    </div>
+    <p class="not">Sira: dogru chunk'in bulundugu sira (once en iyiler).</p>
+  </div>
+
+</div>
+
+<script>
+function temaDegistir() {
+  const k = document.documentElement;
+  const su = k.getAttribute('data-theme');
+  const koyu = su ? su === 'dark'
+    : matchMedia('(prefers-color-scheme: dark)').matches;
+  k.setAttribute('data-theme', koyu ? 'light' : 'dark');
+}
+
+const ipucu = document.getElementById('ipucu');
+
+document.addEventListener('mouseover', e => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) return;
+  ipucu.textContent = t.getAttribute('data-tip');
+  ipucu.style.opacity = '1';
+});
+
+document.addEventListener('mousemove', e => {
+  if (ipucu.style.opacity !== '1') return;
+  ipucu.style.left = (e.clientX + 14) + 'px';
+  ipucu.style.top = (e.clientY - 30) + 'px';
+});
+
+document.addEventListener('mouseout', e => {
+  if (e.target.closest('[data-tip]')) ipucu.style.opacity = '0';
+});
+</script>
+</body></html>

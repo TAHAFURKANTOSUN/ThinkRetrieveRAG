@@ -402,6 +402,21 @@ def main():
 # OZET
 # ============================================================
 
+def meta_oku():
+    """dataset_meta.json - hangi belgeden uretildi."""
+
+    yol = os.path.join(OUT_DIR, "dataset_meta.json")
+
+    if not os.path.exists(yol):
+        return {}
+
+    try:
+        with open(yol, encoding="utf-8") as f:
+            return json.load(f)
+    except (ValueError, OSError):
+        return {}
+
+
 def ozetle(sonuc_yol, top_k, elenen=0):
 
     satirlar = []
@@ -418,13 +433,26 @@ def ozetle(sonuc_yol, top_k, elenen=0):
     gecerli = [s for s in satirlar if "hata" not in s]
     n = len(gecerli)
 
+    meta = meta_oku()
+
     ozet = {
         "soru_sayisi": len(satirlar),
         "gecerli": n,
         "hatali": len(satirlar) - n,
         "elenen_soru": elenen,
         "top_k": top_k,
+        "belge_filtresi": meta.get("belge_filtresi"),
+        "kapsanan_belgeler": meta.get("kapsanan_belgeler", []),
     }
+
+    # Sonuclardaki belgeler meta ile tutarli mi
+    gorulen = sorted({
+        s.get("beklenen_belge") for s in gecerli
+        if s.get("beklenen_belge")
+    })
+
+    if gorulen:
+        ozet["sonuclardaki_belgeler"] = gorulen
 
     # ---- retrieval ----
     for k in K_DEGERLERI:
@@ -585,6 +613,19 @@ def csv_yaz(satirlar):
 
 
 def yazdir(ozet):
+
+    print()
+    print("=" * 62)
+    print("KAPSAM")
+    print("=" * 62)
+
+    if ozet.get("belge_filtresi"):
+        print(f"  Belge              {ozet['belge_filtresi']}")
+    else:
+        belgeler = ozet.get("sonuclardaki_belgeler") or []
+        print(f"  Belge              TUMU ({len(belgeler)} belge)")
+        for ad in belgeler[:6]:
+            print(f"                     - {ad}")
 
     print()
     print("=" * 62)
