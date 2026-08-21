@@ -1,26 +1,119 @@
 {
-  "soru_sayisi": 5,
-  "gecerli": 0,
-  "hatali": 5,
+  "soru_sayisi": 58,
+  "gecerli": 58,
+  "retrieval_gecerli": 58,
+  "cevap_gecerli": 5,
+  "hatali": 0,
+  "hata_retrieval": 0,
+  "hata_t1": 0,
   "elenen_soru": 0,
   "top_k": 5,
   "belge_filtresi": "Özel Hukuk Ve Hukuk Usulü.pdf",
   "kapsanan_belgeler": [
     "Özel Hukuk Ve Hukuk Usulü.pdf"
   ],
+  "saglik": {
+    "rerank_calisti": 100.0,
+    "bm25_calisti": 100.0,
+    "bozulmus_satir": 0.0
+  },
+  "yapilandirma_imzalari": {
+    "eb23c49098": 5,
+    "93e4b2e327": 53
+  },
+  "sonuclardaki_belgeler": [
+    "Özel Hukuk Ve Hukuk Usulü.pdf"
+  ],
   "recall@1": 0.0,
-  "ndcg@1": 0,
+  "ndcg@1": 0.0,
   "recall@3": 0.0,
-  "ndcg@3": 0,
+  "ndcg@3": 0.0,
   "recall@5": 0.0,
-  "ndcg@5": 0,
+  "ndcg@5": 0.0,
   "recall@10": 0.0,
-  "ndcg@10": 0,
-  "mrr": 0,
+  "ndcg@10": 0.0,
+  "mrr": 0.0,
+  "chunk_hit": 0.0,
   "parent_hit": 0.0,
+  "parent_aday_hit": 0.0,
+  "context_penceresinde_kayip": 0.0,
+  "sayfa_hit": 65.5,
   "ortalama_rank": null,
-  "hic_bulunamayan": 0.0,
-  "madde_iceren_soru": 0.0,
-  "judge_calisti": 0,
-  "gecikme": {}
+  "hic_bulunamayan": 100.0,
+  "ortalama_ortak_aday": 3.2,
+  "madde_iceren_soru": 17.2,
+  "judge_calisti": 5,
+  "verdict_PASS": 60.0,
+  "verdict_NEED_REVISION": 20.0,
+  "verdict_FAIL": 20.0,
+  "grounded": 80.0,
+  "hallucination": 20.0,
+  "contradiction": 20.0,
+  "ortalama_confidence": 0.984,
+  "verifier_durumlari": {
+    "ok": 5
+  },
+  "gecikme": {
+    "embedding": {
+      "n": 58,
+      "ortalama": 0.0605,
+      "p50": 0.0223,
+      "p95": 0.0992,
+      "max": 0.9928
+    },
+    "vector_search": {
+      "n": 58,
+      "ortalama": 0.016,
+      "p50": 0.0092,
+      "p95": 0.0534,
+      "max": 0.1182
+    },
+    "bm25_search": {
+      "n": 58,
+      "ortalama": 0.0108,
+      "p50": 0.0092,
+      "p95": 0.0206,
+      "max": 0.0249
+    },
+    "fusion": {
+      "n": 58,
+      "ortalama": 0.0001,
+      "p50": 0.0001,
+      "p95": 0.0002,
+      "max": 0.0003
+    },
+    "rerank": {
+      "n": 58,
+      "ortalama": 1.2085,
+      "p50": 1.1443,
+      "p95": 1.5738,
+      "max": 2.6738
+    },
+    "parent_fetch": {
+      "n": 58,
+      "ortalama": 0.0071,
+      "p50": 0.0059,
+      "p95": 0.0116,
+      "max": 0.0136
+    },
+    "t1": {
+      "n": 5,
+      "ortalama": 29.115,
+      "p50": 34.8304,
+      "p95": 45.8358,
+      "max": 45.8358
+    },
+    "glm": {
+      "n": 5,
+      "ortalama": 5.582,
+      "p50": 5.24,
+      "p95": 10.29,
+      "max": 10.29
+    }
+  },
+  "uctan_uca": {
+    "ortalama": 4.29,
+    "p50": 1.21,
+    "p95": 24.3
+  }
 }

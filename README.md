@@ -40,6 +40,7 @@ Ayrıntılı adımlar, Kaggle notebook sırası ve sorun giderme için
 | [`CALISTIRMA.md`](CALISTIRMA.md) | Kurulum, çalıştırma, sorun giderme |
 | [`KOD_DENETIMI_2026-08.md`](KOD_DENETIMI_2026-08.md) | Kod incelemesi ve 1000 soruluk benchmark planı |
 | [`BENCHMARK.md`](BENCHMARK.md) | Benchmark araçlarının kullanımı |
+| [`OLCUM_TASARIMI.md`](OLCUM_TASARIMI.md) | Hangi metrikler, neden, ve neyi söyleyemedikleri |
 | [`HIBRIT_ARAMA.md`](HIBRIT_ARAMA.md) | Vector + BM25 füzyonu, RRF |
 | [`GLM_VERIFIER.md`](GLM_VERIFIER.md) | Doğrulama katmanı |
 
