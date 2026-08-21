@@ -41,6 +41,7 @@ from app.opensearch.client import (
     get_client,
     OPENSEARCH_INDEX
 )
+from app import reranker_client
 from app.reranker_client import rerank
 
 
@@ -101,6 +102,11 @@ RERANK_CANDIDATES = int(
 # retrieve() her cagrida bu sozlugu doldurur. API degismiyor;
 # benchmark araclari asama sureleri icin buradan okuyor.
 # Thread-safe degil - tek istekli olcum icin tasarlandi.
+#
+# Sureler disinda BOZULMA BAYRAKLARI da tasiniyor (C1):
+#     rerank_ok  True/False/None   False -> sira rerank edilmemis
+#     bm25_ok    True/False/None   False -> vector-only calisti
+# None = o asama hic calistirilmadi ya da durum bilinmiyor.
 
 last_timings = {}
 
@@ -427,6 +433,8 @@ def retrieve(
     bm25_hits = []
     article_terms = []
 
+    timings["bm25_ok"] = None       # None = hic calistirilmadi
+
     if HYBRID_ENABLED:
 
         article_terms = extract_article_terms(query)
@@ -442,6 +450,8 @@ def retrieve(
                 article_terms,
             )
 
+            timings["bm25_ok"] = True
+
         except Exception as exc:  # noqa: BLE001
 
             # Index eski mapping ile olusturulmus olabilir
@@ -453,6 +463,12 @@ def retrieve(
             )
 
             bm25_hits = []
+
+            # C1: sessiz bozulma gorunur olsun. Bu bayrak
+            # olmadan olcum "hibrit" etiketiyle raporlaniyor
+            # ama aslinda vector-only calisiyor.
+            timings["bm25_ok"] = False
+            timings["bm25_reason"] = repr(exc)[:160]
 
         timings["bm25_search"] = time.perf_counter() - t0
 
@@ -516,6 +532,11 @@ def retrieve(
 
     t0 = time.perf_counter()
 
+    # C1: bayat deger okunmasin diye once sifirla.
+    # rerank() monkeypatch edilmisse (testler) durum None kalir,
+    # yani "bilinmiyor" - yanlislikla "basarisiz" sayilmaz.
+    reranker_client.reset_status()
+
     child_hits = rerank(
         query=query,
         hits=child_hits,
@@ -523,6 +544,16 @@ def retrieve(
     )
 
     timings["rerank"] = time.perf_counter() - t0
+
+    timings["rerank_ok"] = reranker_client.last_status.get("ok")
+    timings["rerank_reason"] = reranker_client.last_status.get("reason")
+
+    if timings["rerank_ok"] is False:
+        print(
+            "[RETRIEVAL] UYARI: rerank geri dusuldu "
+            f"({timings['rerank_reason']}) - sira rerank EDILMEMIS. "
+            f"{timings['rerank']:.1f} sn"
+        )
 
 
     # ========================================================

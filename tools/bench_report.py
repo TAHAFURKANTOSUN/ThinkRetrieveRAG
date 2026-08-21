@@ -253,6 +253,71 @@ def stat(deger, etiket, alt=""):
     </div>"""
 
 
+def saglik_seridi(ozet):
+    """C1: olculen sistem amaclanan sistem miydi?
+
+    Rerank ya da BM25 sessizce geri dustuyse asagidaki butun
+    recall/MRR sayilari baska bir sistemi tarif ediyor demektir.
+    Rapordaki ILK gorunen sey bu olmali.
+    """
+
+    saglik = ozet.get("saglik") or {}
+
+    sorunlar = []
+
+    for anahtar, etiket in (
+        ("rerank_calisti", "Rerank"),
+        ("bm25_calisti", "BM25"),
+    ):
+        deger = saglik.get(anahtar)
+
+        if deger is not None and deger < 95.0:
+            sorunlar.append(
+                f"{etiket} sorularin yalnizca %{deger}'inde calisti"
+            )
+
+    if ozet.get("hata_retrieval"):
+        sorunlar.append(
+            f"{ozet['hata_retrieval']} soruda retrieval coktu"
+        )
+
+    if len(ozet.get("yapilandirma_imzalari") or {}) > 1:
+        sorunlar.append(
+            "sonuclar birden fazla yapilandirmadan geliyor"
+        )
+
+    if not sorunlar:
+
+        parcalar = []
+
+        for anahtar, etiket in (
+            ("rerank_calisti", "Rerank"),
+            ("bm25_calisti", "BM25"),
+        ):
+            deger = saglik.get(anahtar)
+            if deger is not None:
+                parcalar.append(f"{etiket} %{deger}")
+
+        if not parcalar:
+            return ""
+
+        return (
+            '<div class="saglik saglik-ok">'
+            "<strong>Olcum saglikli.</strong> "
+            + esc(" · ".join(parcalar))
+            + " · rerank ve BM25 beklendigi gibi calisti."
+            "</div>"
+        )
+
+    return (
+        '<div class="saglik saglik-uyari">'
+        "<strong>DIKKAT — asagidaki sayilar amaclanan sistemi "
+        "tarif etmiyor olabilir.</strong><ul>"
+        + "".join(f"<li>{esc(x)}</li>" for x in sorunlar)
+        + "</ul></div>"
+    )
+
+
 def tablo(basliklar, satirlar, sinif=""):
 
     bas = "".join(f"<th>{esc(b)}</th>" for b in basliklar)
@@ -380,6 +445,20 @@ summary {{ cursor: pointer; color: var(--muted); font-size: 12.5px;
 }}
 
 .not {{ color: var(--muted); font-size: 12.5px; margin-top: 10px; }}
+
+.saglik {{
+  margin-top: 18px; padding: 12px 16px; border-radius: 8px;
+  font-size: 13.5px; line-height: 1.55; border-left: 3px solid;
+}}
+.saglik ul {{ margin: 6px 0 0; padding-left: 18px; }}
+.saglik-ok {{
+  border-left-color: var(--good);
+  background: color-mix(in srgb, var(--good) 9%, transparent);
+}}
+.saglik-uyari {{
+  border-left-color: var(--critical);
+  background: color-mix(in srgb, var(--critical) 10%, transparent);
+}}
 """
 
 
@@ -394,6 +473,9 @@ def rapor_olustur(ozet, satirlar):
             f"{len(belgeler)} belge — " + esc(", ".join(belgeler[:4]))
             if belgeler else "tum index"
         )
+
+    # ---------- saglik seridi (C1) ----------
+    saglik_html = saglik_seridi(ozet)
 
     # ---------- stat tile'lar ----------
     statlar = "".join([
@@ -616,6 +698,8 @@ def rapor_olustur(ozet, satirlar):
     Mursit-Large → OpenSearch (hibrit) → BGE Reranker → T1 → GLM Verifier
   </p>
   <p class="altbaslik"><strong>Kapsam:</strong> {kapsam_metni}</p>
+
+  {saglik_html}
 
   <div class="izgara izgara-4" style="margin-top:20px">{statlar}</div>
 

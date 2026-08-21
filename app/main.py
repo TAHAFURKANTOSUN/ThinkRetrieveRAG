@@ -228,9 +228,27 @@ MAX_CONTEXT_CHARS = int(
 )
 
 
-def build_context(parents):
+def select_context_parents(parents):
+    """build_context()'in GERCEKTEN kullanacagi parent'lari doner.
 
-    context_parts = []
+    MAX_PARENTS kesmesi ve MAX_CONTEXT_CHARS butcesi burada
+    uygulaniyor; build_context() sadece bicimlendirme yapiyor.
+
+    NEDEN AYRI FONKSIYON (C3):
+    Benchmark'taki "parent_hit" metrigi retrieve()'in donduru
+    TAM listeye bakiyordu. Ama top_k=5 iken MAX_PARENTS=4 oldugu
+    icin 5. parent hicbir zaman context'e girmiyor; ayrica
+    karakter butcesi 3-4. parent'i da kesebiliyor. Yani metrik
+    BENCHMARK.md'de yazani ("parent'i context'e girdi mi")
+    olcmuyordu.
+
+    Ayni kesme mantigini iki yerde tutmamak icin tek kaynak
+    burasi; bench_run.py da bunu cagiriyor.
+
+    Doner: [(parent, context'e giren metin), ...]
+    """
+
+    secilen = []
 
     used_chars = 0
 
@@ -240,6 +258,59 @@ def build_context(parents):
 
     for index, parent in enumerate(
         parents,
+        start=1
+    ):
+
+        text = parent.get("text", "") or ""
+
+        # Karakter butcesi dolduysa dur
+        kalan = MAX_CONTEXT_CHARS - used_chars
+
+        if kalan <= 200:
+            print(
+                f"Context limiti doldu, {len(parents) - index + 1} "
+                "parent atlandi."
+            )
+            break
+
+        if len(text) > kalan:
+
+            kirpik = text[:kalan]
+
+            # Kelime sinirindan kes. AMA: kesme noktasi yakininda
+            # bosluk yoksa rsplit metni neredeyse sifira indirir
+            # (uzun tablo/numara dizileri, bosluksuz OCR ciktilari).
+            # Bu durumda sert kesme daha az bilgi kaybettirir.
+            sinirdan = kirpik.rsplit(" ", 1)[0]
+
+            if len(sinirdan) >= 0.8 * len(kirpik):
+                kirpik = sinirdan
+
+            text = kirpik + " [...]"
+
+        used_chars += len(text)
+
+        secilen.append((parent, text))
+
+    return secilen
+
+
+def context_parent_ids(parents):
+    """select_context_parents()'in secikleri chunk_id listesi."""
+
+    return [
+        parent.get("chunk_id")
+        for parent, _ in select_context_parents(parents)
+        if parent.get("chunk_id")
+    ]
+
+
+def build_context(parents):
+
+    context_parts = []
+
+    for index, (parent, text) in enumerate(
+        select_context_parents(parents),
         start=1
     ):
 
@@ -257,28 +328,6 @@ def build_context(parents):
             "section",
             "-"
         )
-
-        text = parent.get(
-            "text",
-            ""
-        )
-
-
-        # Karakter butcesi dolduysa dur
-        kalan = MAX_CONTEXT_CHARS - used_chars
-
-        if kalan <= 200:
-            print(
-                f"Context limiti doldu, {len(parents) - index + 1} "
-                "parent atlandi."
-            )
-            break
-
-        if len(text) > kalan:
-            text = text[:kalan].rsplit(" ", 1)[0] + " [...]"
-
-        used_chars += len(text)
-
 
         context_parts.append(
 

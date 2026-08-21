@@ -8,9 +8,26 @@ bge-reranker-v2-m3 servisine proxy'ler.
 Tasarim karari:
 Reranker cokerse retrieval komple durmasin. Rerank basarisiz
 olursa vektor arama sirasi (OpenSearch skoru) ile devam edilir.
+
+DIKKAT - bu geri dusum SESSIZ OLMAMALI:
+Uretimde "cokmemek" dogru davranis, ama benchmark'ta felaket.
+Rerank zaman asimina ugradiginda dondurulen liste rerank
+EDILMEMIS vektor sirasidir; olcum bunu bilmeden "hibrit sistem"
+etiketiyle raporlarsa sonuclarin bilinmeyen bir yuzdesi baska
+bir sistemi olcmus olur.
+
+Olculen ornek (5 soruluk kosu):
+    q0001  t_rerank=120.18   <- tam RERANKER_TIMEOUT
+    q0002  t_rerank= 68.38
+    q0003  t_rerank=  0.13   <- ayni kosu, ayni yapilandirma
+
+Bu yuzden her cagri sonucunu `last_status` sozlugune yaziyor.
+retrieval.py bunu okuyup timings'e tasiyor, bench_run.py da
+her sonuc satirina yaziyor.
 """
 
 import os
+import time
 
 import requests
 
@@ -27,6 +44,25 @@ RERANKER_API_KEY = os.getenv("RERANKER_API_KEY", "").strip()
 RERANKER_TIMEOUT = float(
     os.getenv("RERANKER_TIMEOUT", "120")
 )
+
+
+# ============================================================
+# SON CAGRI DURUMU  (C1 - sessiz bozulmayi gorunur kilar)
+# ============================================================
+# ok:
+#   True  -> reranker gercekten calisti, sira rerank skorlarindan
+#   False -> geri dusuldu, sira OpenSearch/RRF sirasi
+#   None  -> rerank() bu istekte hic cagrilmadi (bilinmiyor)
+#
+# Thread-safe degil; last_timings ile ayni varsayim.
+
+last_status = {"ok": None, "reason": None, "elapsed": None}
+
+
+def reset_status():
+    """Her retrieve() basinda cagrilir; bayat deger okunmasin."""
+
+    last_status.update({"ok": None, "reason": None, "elapsed": None})
 
 
 _session = requests.Session()
@@ -55,7 +91,10 @@ def rerank(
     top_k: int = 5
 ):
 
+    reset_status()
+
     if not hits:
+        last_status["ok"] = True
         return []
 
     if not RERANKER_URL:
@@ -65,6 +104,8 @@ def rerank(
             "Rerank atlaniyor, vektor sirasi kullaniliyor."
         )
 
+        last_status.update({"ok": False, "reason": "not_configured"})
+
         return hits[:top_k]
 
 
@@ -73,6 +114,8 @@ def rerank(
         for hit in hits
     ]
 
+
+    basladi = time.perf_counter()
 
     try:
 
@@ -117,6 +160,12 @@ def rerank(
             repr(exc)
         )
 
+        last_status.update({
+            "ok": False,
+            "reason": repr(exc)[:160],
+            "elapsed": round(time.perf_counter() - basladi, 3),
+        })
+
         return hits[:top_k]
 
 
@@ -146,7 +195,19 @@ def rerank(
             "vektor sirasi kullaniliyor."
         )
 
+        last_status.update({
+            "ok": False,
+            "reason": "empty_results",
+            "elapsed": round(time.perf_counter() - basladi, 3),
+        })
+
         return hits[:top_k]
 
+
+    last_status.update({
+        "ok": True,
+        "reason": None,
+        "elapsed": round(time.perf_counter() - basladi, 3),
+    })
 
     return ranked_hits

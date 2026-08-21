@@ -34,6 +34,7 @@ Once --limit 5 ile dene.
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -180,7 +181,11 @@ def main():
 
     os.makedirs(OUT_DIR, exist_ok=True)
 
-    kayitlar, elenen = dataset_yukle(args.limit)
+    # O2: --limit RESUME'DAN SONRA uygulanacak. Eskiden
+    # dataset_yukle(limit) ilk N kaydi aliyordu, sonra resume
+    # tamamlananlari atiyordu: "--limit 100 --resume" ile 100
+    # soru bittikten sonra hicbir sey calismiyordu, sessizce.
+    kayitlar, elenen = dataset_yukle(None)
 
     if not kayitlar:
         raise SystemExit("Calistirilacak soru yok.")
@@ -206,9 +211,18 @@ def main():
         print(f"Resume: {len(tamamlanan)} soru zaten yapilmis.")
 
     elif os.path.exists(sonuc_yol):
-        os.remove(sonuc_yol)
+
+        # O2: 1000 soruluk kosu ~12 saat. Tek unutulmus --resume
+        # bayragi yuzunden bunu silmek kabul edilemez.
+        # Silmek yerine zaman damgali yedek al.
+        yedek = f"{sonuc_yol}.bak.{int(time.time())}"
+        os.replace(sonuc_yol, yedek)
+        print(f"Onceki sonuclar yedeklendi: {os.path.basename(yedek)}")
 
     kalan = [k for k in kayitlar if k["id"] not in tamamlanan]
+
+    if args.limit:
+        kalan = kalan[:args.limit]
 
     # ----------------------------------------------------------
     # Modulleri simdi yukle (agir importlar)
@@ -223,6 +237,7 @@ def main():
         build_context,
         build_sources,
         build_user_prompt,
+        select_context_parents,
         SYSTEM_PROMPT,
         MAX_PARENTS,
         MAX_CONTEXT_CHARS,
@@ -238,6 +253,32 @@ def main():
         from app import glm_client             # noqa: E402
 
     top_k = args.top_k or int(os.getenv("BENCH_TOP_K", "5"))
+
+    # --------------------------------------------------------
+    # YAPILANDIRMA PARMAK IZI
+    # --------------------------------------------------------
+    # Farkli ayarlarla uretilmis satirlarin ayni results.jsonl
+    # icinde karismasi mumkundu ve fark edilmiyordu. Artik her
+    # satirda hangi yapilandirmayla olculdugu yaziyor; ablasyon
+    # karsilastirmalarinda bunu grupla.
+
+    yapilandirma = {
+        "hybrid": retrieval.HYBRID_ENABLED,
+        "rrf_k": retrieval.RRF_K,
+        "vector_w": retrieval.VECTOR_WEIGHT,
+        "bm25_w": retrieval.BM25_WEIGHT,
+        "bm25_cand": retrieval.BM25_CANDIDATE_K,
+        "rerank_cand": retrieval.RERANK_CANDIDATES,
+        "article_boost": retrieval.ARTICLE_BOOST,
+        "top_k": top_k,
+        "max_parents": MAX_PARENTS,
+        "max_context": MAX_CONTEXT_CHARS,
+        "cevap": cevap_var,
+    }
+
+    yapilandirma_imza = hashlib.sha1(
+        json.dumps(yapilandirma, sort_keys=True).encode()
+    ).hexdigest()[:10]
 
     print()
     print("=" * 70)
@@ -267,6 +308,8 @@ def main():
                 "beklenen_chunk_id": kayit["beklenen_chunk_id"],
                 "beklenen_parent_id": kayit.get("beklenen_parent_id"),
                 "beklenen_belge": kayit.get("beklenen_belge"),
+                "beklenen_sayfa": kayit.get("beklenen_sayfa"),
+                "yapilandirma": yapilandirma_imza,
             }
 
             # ------------------------------------------------
@@ -284,7 +327,13 @@ def main():
                 satir["retrieval_toplam"] = time.perf_counter() - t0
 
             except Exception as exc:      # noqa: BLE001
-                satir["hata"] = f"retrieval: {exc!r}"
+
+                # C2: asama bazli hata alani. Eskiden tek bir
+                # "hata" alani vardi ve ozetleme onu goren her
+                # satiri atiyordu - T1 koptugunda BASARILI
+                # retrieval verisi de cope gidiyordu.
+                satir["hata_retrieval"] = f"{exc!r}"
+
                 cikti.write(json.dumps(satir, ensure_ascii=False) + "\n")
                 cikti.flush()
                 print(f"  [{index}/{len(kalan)}] HATA {exc!r}")
@@ -307,6 +356,31 @@ def main():
             satir["ortak_aday"] = zamanlar.get("overlap")
             satir["madde_terimleri"] = zamanlar.get("article_terms")
 
+            # ------------------------------------------------
+            # BOZULMA BAYRAKLARI (C1)
+            # ------------------------------------------------
+            # rerank_ok=False  -> sira rerank EDILMEMIS
+            # bm25_ok=False    -> hibrit degil, vector-only
+            # None             -> o asama hic calistirilmadi
+            #
+            # Bu satirlar "hatali" degil; sonuc uretildi. Ama
+            # ozette ayri raporlaniyorlar cunku olculen sistem
+            # amaclanan sistem degil.
+
+            satir["rerank_ok"] = zamanlar.get("rerank_ok")
+            satir["bm25_ok"] = zamanlar.get("bm25_ok")
+
+            if zamanlar.get("rerank_reason"):
+                satir["rerank_sebep"] = zamanlar["rerank_reason"]
+
+            if zamanlar.get("bm25_reason"):
+                satir["bm25_sebep"] = zamanlar["bm25_reason"]
+
+            satir["bozulma"] = (
+                zamanlar.get("rerank_ok") is False
+                or zamanlar.get("bm25_ok") is False
+            )
+
             rank = rank_bul(children, kayit["beklenen_chunk_id"])
 
             satir["rank"] = rank
@@ -318,9 +392,61 @@ def main():
 
             satir["mrr"] = (1.0 / rank) if rank else 0.0
 
-            satir["parent_hit"] = any(
+            # ------------------------------------------------
+            # UC KADEMELI ISABET  (C3 + O4)
+            # ------------------------------------------------
+            # chunk_hit   katı  : tam olarak beklenen child geldi
+            # parent_hit  orta  : dogru parent CONTEXT'E GIRDI
+            # sayfa_hit   yumusak: dogru belge+sayfa context'te
+            #
+            # Neden uc kademe:
+            #   - chunk_hit tek dogru cevap varsayiyor. Ayni
+            #     parent'in komsu child'i cogu zaman ayni bilgiyi
+            #     tasiyor; sistem "esit derecede dogru ama farkli"
+            #     bir chunk dondurdugunde 0 puan aliyordu.
+            #   - parent_hit ESKIDEN retrieve()'in dondurdugu TAM
+            #     listeye bakiyordu. Ama MAX_PARENTS=4 < top_k=5
+            #     ve karakter butcesi de kesiyor: 5. parent asla
+            #     context'e girmiyor ama True sayiliyordu.
+            #     Artik select_context_parents() ile GERCEK context.
+            #
+            # Ucunun birlikte okunmasi chunking mi retrieval mi
+            # sorunu oldugunu ayirir.
+
+            satir["chunk_hit"] = bool(rank)
+
+            context_parents = [
+                parent for parent, _ in select_context_parents(parents)
+            ]
+
+            context_ids = [
+                p.get("chunk_id") for p in context_parents
+            ]
+
+            satir["context_parent_sayisi"] = len(context_parents)
+
+            satir["parent_hit"] = (
+                kayit.get("beklenen_parent_id") in context_ids
+            )
+
+            # Eski metrik: aday listesinde var miydi? Ikisi
+            # arasindaki fark = context penceresi yuzunden
+            # kaybedilen dogru cevap orani.
+            satir["parent_aday_hit"] = any(
                 p.get("chunk_id") == kayit.get("beklenen_parent_id")
                 for p in parents
+            )
+
+            beklenen_sayfa = kayit.get("beklenen_sayfa")
+            beklenen_belge = kayit.get("beklenen_belge")
+
+            satir["sayfa_hit"] = (
+                beklenen_sayfa is not None
+                and any(
+                    p.get("page") == beklenen_sayfa
+                    and p.get("document_name") == beklenen_belge
+                    for p in context_parents
+                )
             )
 
             # ------------------------------------------------
@@ -352,7 +478,10 @@ def main():
                     satir["cevap_karakter"] = len(t1["content"])
 
                 except T1Error as exc:
-                    satir["hata"] = f"t1: {exc}"
+                    # C2: retrieval basariliydi, sadece cevap
+                    # uretimi coktu. Retrieval metrikleri
+                    # gecerli kalmali.
+                    satir["hata_t1"] = f"{exc}"
                     satir["cevap"] = ""
 
                 if satir.get("cevap"):
@@ -430,20 +559,135 @@ def ozetle(sonuc_yol, top_k, elenen=0):
     if not satirlar:
         raise SystemExit("Sonuc yok.")
 
-    gecerli = [s for s in satirlar if "hata" not in s]
+    # ==========================================================
+    # IKI AYRI GECERLILIK KOVASI  (C2)
+    # ==========================================================
+    # Eskiden tek kova vardi:
+    #     gecerli = [s for s in satirlar if "hata" not in s]
+    # ve "hata" hem retrieval hem T1 hem GLM hatasinda set
+    # ediliyordu. Sonuc: T1 tuneli koptugunda BASARILI retrieval
+    # verisi de atiliyordu.
+    #
+    # Gercek ornek - 5 soruluk kosu, 5'inde de retrieval calisti:
+    #     "gecerli": 0, "recall@5": 0.0, "ortalama_rank": null
+    #
+    # 1000 soruluk kosuda T1'in %10'unda kopmasi normal; o
+    # durumda retrieval sonuclarinin da %10'u atilirdi ve
+    # ortaya yanli bir orneklem cikardi.
+
+    retrieval_gecerli = [
+        s for s in satirlar
+        if "hata_retrieval" not in s and "hata" not in s
+    ]
+
+    cevap_gecerli = [
+        s for s in retrieval_gecerli
+        if "hata_t1" not in s and s.get("cevap")
+    ]
+
+    gecerli = retrieval_gecerli
     n = len(gecerli)
+
+    # ==========================================================
+    # I6: gecerli satir yokken ozet YAZMA
+    # ==========================================================
+    # Eskiden her metrigi 0,0 koyup summary.json yaziyordu.
+    # "kosu basarisiz" ile "sistem gercekten kotu" ayirt
+    # edilemiyordu.
+
+    if n == 0:
+        print()
+        print("=" * 62)
+        print("OZET YAZILMADI - hicbir satirda retrieval basarili olmadi.")
+        print("=" * 62)
+        print(f"  toplam satir      {len(satirlar)}")
+
+        sebepler = {}
+        for s in satirlar:
+            sebep = (
+                s.get("hata_retrieval")
+                or s.get("hata")
+                or s.get("hata_t1")
+                or "bilinmiyor"
+            )
+            anahtar = str(sebep)[:70]
+            sebepler[anahtar] = sebepler.get(anahtar, 0) + 1
+
+        print("  hata dagilimi:")
+        for sebep, adet in sorted(
+            sebepler.items(), key=lambda i: -i[1]
+        )[:5]:
+            print(f"    {adet:>4}x  {sebep}")
+
+        print()
+        print("  summary.json'a DOKUNULMADI (onceki kosu korundu).")
+        csv_yaz(satirlar)
+        return
 
     meta = meta_oku()
 
     ozet = {
         "soru_sayisi": len(satirlar),
         "gecerli": n,
+        "retrieval_gecerli": n,
+        "cevap_gecerli": len(cevap_gecerli),
         "hatali": len(satirlar) - n,
+        "hata_retrieval": sum(
+            1 for s in satirlar
+            if "hata_retrieval" in s or "hata" in s
+        ),
+        "hata_t1": sum(1 for s in satirlar if "hata_t1" in s),
         "elenen_soru": elenen,
         "top_k": top_k,
         "belge_filtresi": meta.get("belge_filtresi"),
         "kapsanan_belgeler": meta.get("kapsanan_belgeler", []),
     }
+
+    # ==========================================================
+    # BOZULMA RAPORU  (C1)
+    # ==========================================================
+    # Bu metrikler hangi sistemi olctugumuzu soyluyor. Rapora
+    # bakarken ILK BAKILACAK yer burasi: oranlar dusukse asagidaki
+    # recall/MRR sayilari amaclanan sistemi degil, bozulmus bir
+    # sistemi tarif ediyor.
+
+    def _oran(alan):
+        bilinen = [
+            s for s in gecerli if s.get(alan) is not None
+        ]
+        if not bilinen:
+            return None
+        return yuzde(
+            sum(1 for s in bilinen if s.get(alan)), len(bilinen)
+        )
+
+    ozet["saglik"] = {
+        "rerank_calisti": _oran("rerank_ok"),
+        "bm25_calisti": _oran("bm25_ok"),
+        "bozulmus_satir": yuzde(
+            sum(1 for s in gecerli if s.get("bozulma")), n
+        ),
+    }
+
+    # Yapilandirma karisimi kontrolu
+    imzalar = {}
+    for s in gecerli:
+        imza = s.get("yapilandirma")
+        if imza:
+            imzalar[imza] = imzalar.get(imza, 0) + 1
+
+    if imzalar:
+        ozet["yapilandirma_imzalari"] = imzalar
+
+        if len(imzalar) > 1:
+            print()
+            print(
+                "UYARI: sonuclar BIRDEN FAZLA yapilandirmadan "
+                f"geliyor ({len(imzalar)} farkli imza). Ozet "
+                "karisik veri uzerinden hesaplandi."
+            )
+            for imza, adet in imzalar.items():
+                print(f"    {imza}  {adet} satir")
 
     # Sonuclardaki belgeler meta ile tutarli mi
     gorulen = sorted({
@@ -467,9 +711,37 @@ def ozetle(sonuc_yol, top_k, elenen=0):
         sum(s.get("mrr", 0) for s in gecerli) / n, 4
     ) if n else 0
 
+    # Uc kademeli isabet (C3 + O4)
+    ozet["chunk_hit"] = yuzde(
+        sum(1 for s in gecerli if s.get("chunk_hit")), n
+    )
+
     ozet["parent_hit"] = yuzde(
         sum(1 for s in gecerli if s.get("parent_hit")), n
     )
+
+    ozet["parent_aday_hit"] = yuzde(
+        sum(1 for s in gecerli if s.get("parent_aday_hit")), n
+    )
+
+    # Aday listesinde vardi ama context'e giremedi:
+    # dogrudan "context penceresi yuzunden kaybedilen" orani
+    ozet["context_penceresinde_kayip"] = yuzde(
+        sum(
+            1 for s in gecerli
+            if s.get("parent_aday_hit") and not s.get("parent_hit")
+        ),
+        n,
+    )
+
+    sayfali = [
+        s for s in gecerli if s.get("beklenen_sayfa") is not None
+    ]
+
+    if sayfali:
+        ozet["sayfa_hit"] = yuzde(
+            sum(1 for s in sayfali if s.get("sayfa_hit")), len(sayfali)
+        )
 
     bulunanlar = [s["rank"] for s in gecerli if s.get("rank")]
     ozet["ortalama_rank"] = (
@@ -491,7 +763,9 @@ def ozetle(sonuc_yol, top_k, elenen=0):
     ozet["madde_iceren_soru"] = yuzde(maddeli, n)
 
     # ---- cevap kalitesi ----
-    yargili = [s for s in gecerli if s.get("verifier_status") == "ok"]
+    yargili = [
+        s for s in cevap_gecerli if s.get("verifier_status") == "ok"
+    ]
 
     ozet["judge_calisti"] = len(yargili)
 
@@ -614,6 +888,38 @@ def csv_yaz(satirlar):
 
 def yazdir(ozet):
 
+    # ==========================================================
+    # SAGLIK - ILK BAKILACAK YER  (C1)
+    # ==========================================================
+    # Asagidaki recall/MRR sayilari ancak bu oranlar yuksekse
+    # amaclanan sistemi tarif eder.
+
+    saglik = ozet.get("saglik") or {}
+
+    print()
+    print("=" * 62)
+    print("SAGLIK  (once buraya bak)")
+    print("=" * 62)
+
+    def _yaz(etiket, deger, esik=95.0):
+        if deger is None:
+            print(f"  {etiket:<18} -       (calistirilmadi)")
+            return
+        isaret = "" if deger >= esik else "   <<< DUSUK"
+        print(f"  {etiket:<18} %{deger}{isaret}")
+
+    _yaz("Rerank calisti", saglik.get("rerank_calisti"))
+    _yaz("BM25 calisti", saglik.get("bm25_calisti"))
+
+    bozuk = saglik.get("bozulmus_satir")
+    if bozuk:
+        print(f"  {'Bozulmus satir':<18} %{bozuk}   <<< bu satirlarda"
+              " olculen sistem amaclanan sistem DEGIL")
+
+    print(f"  {'Retrieval hatasi':<18} {ozet.get('hata_retrieval', 0)}")
+    print(f"  {'T1/cevap hatasi':<18} {ozet.get('hata_t1', 0)}"
+          "   (retrieval metrikleri yine de gecerli)")
+
     print()
     print("=" * 62)
     print("KAPSAM")
@@ -639,9 +945,25 @@ def yazdir(ozet):
               f"  NDCG@{k}: {ozet[f'ndcg@{k}']}")
 
     print(f"  MRR                {ozet['mrr']}")
-    print(f"  Parent hit         %{ozet['parent_hit']}")
     print(f"  Ortalama rank      {ozet['ortalama_rank']}")
     print(f"  Hic bulunamayan    %{ozet['hic_bulunamayan']}")
+
+    print()
+    print("  ISABET (kati -> yumusak)")
+    print(f"    chunk_hit        %{ozet.get('chunk_hit')}"
+          "   tam beklenen child")
+    print(f"    parent_hit       %{ozet.get('parent_hit')}"
+          "   dogru parent CONTEXT'E girdi")
+    if ozet.get("sayfa_hit") is not None:
+        print(f"    sayfa_hit        %{ozet['sayfa_hit']}"
+              "   dogru belge+sayfa context'te")
+
+    kayip = ozet.get("context_penceresinde_kayip")
+    if kayip:
+        print(f"    aday listede vardi ama context'e giremedi: %{kayip}")
+        print(f"      (parent_aday_hit %{ozet.get('parent_aday_hit')}"
+              f" -> parent_hit %{ozet.get('parent_hit')})")
+        print("      MAX_PARENTS / MAX_CONTEXT_CHARS'i yukseltmeyi dusun")
 
     if "ortalama_ortak_aday" in ozet:
         print(f"  Ortak aday         {ozet['ortalama_ortak_aday']}"
@@ -650,7 +972,8 @@ def yazdir(ozet):
     if ozet.get("judge_calisti"):
         print()
         print("=" * 62)
-        print(f"CEVAP KALITESI  ({ozet['judge_calisti']} yargi)")
+        print(f"CEVAP KALITESI  ({ozet['judge_calisti']} yargi"
+              f" / {ozet.get('cevap_gecerli', 0)} cevap)")
         print("=" * 62)
         print(f"  PASS               %{ozet.get('verdict_PASS')}")
         print(f"  NEED_REVISION      %{ozet.get('verdict_NEED_REVISION')}")
