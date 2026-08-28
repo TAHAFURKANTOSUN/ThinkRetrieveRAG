@@ -526,8 +526,20 @@ def _extract_content(response):
 
     content = message.get("content")
 
+    finish_reason_length = (finish_reason == "length")
+
+    # KESILME: content BOS olabilir (tum butce dusunmeye gitti) ya da
+    # DOLU ama YARIM olabilir (JSON ortasinda kesilmis). Ikisinde de
+    # asagidaki "finish_reason == length" blogu "truncated" dondurup
+    # cagiran tarafin max_tokens'i buyutup tekrar denemesini saglar.
+    # content zaten TAM JSON ise (sinirda tam bitmisse) kabul et.
+    #
+    # ESKI HATA: content dolu-ama-yarim iken finish_reason'a bakilmadan
+    # donduruluyordu; sonra extract_json patlayip "invalid_json" oluyor
+    # ve token escalation HIC calismiyordu.
     if isinstance(content, str) and content.strip():
-        return content, None
+        if (not finish_reason_length) or (extract_json(content) is not None):
+            return content, None
 
     # --------------------------------------------------------
     # content bos
