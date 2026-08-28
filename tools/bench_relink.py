@@ -89,6 +89,14 @@ VARSAYILAN_ESIK = 0.55
 # Her soru icin index'ten kac aday cekilecek
 ADAY_SAYISI = 25
 
+# Sorularin bu oranindan fazlasi baglanamazsa --apply REDDEDILIR.
+#
+# Neden: baglanamama tek tek sorunun kotu olmasindan degil,
+# neredeyse her zaman YANLIS INDEX'e bakmaktan kaynaklanir
+# (bos index, belgeler yeniden yuklenmemis, farkli OPENSEARCH_INDEX).
+# O durumda tum sorulari keep=0 yapmak veri setini yok eder.
+MAX_BASARISIZ_ORAN = 0.5
+
 
 # ============================================================
 # METIN KARSILASTIRMA
@@ -164,9 +172,24 @@ def aday_bul(client, kaynak_metin, belge):
         },
     }
 
-    return client.search(
+    hits = client.search(
         index=OPENSEARCH_INDEX, body=body
     )["hits"]["hits"]
+
+    # Belge filtresi hicbir sey dondurmediyse belge ADI degismis
+    # olabilir (yeniden yuklerken farkli dosya adi kullanilmis).
+    # Filtresiz tekrar dene; eslesme yine metne gore puanlanacak.
+    if not hits and belge:
+
+        body["query"]["bool"]["filter"] = [
+            {"term": {"chunk_type": "child"}}
+        ]
+
+        hits = client.search(
+            index=OPENSEARCH_INDEX, body=body
+        )["hits"]["hits"]
+
+    return hits
 
 
 def en_iyi_eslesme(client, kayit, esik):
@@ -232,6 +255,10 @@ def main():
                         help=f"kabul esigi (varsayilan {VARSAYILAN_ESIK})")
     parser.add_argument("--keep-unmatched", action="store_true",
                         help="eslesmeyen sorulari keep=0 YAPMA")
+    parser.add_argument("--max-basarisiz", type=float,
+                        default=MAX_BASARISIZ_ORAN,
+                        help="bu orandan fazlasi baglanamazsa yazma "
+                             f"(varsayilan {MAX_BASARISIZ_ORAN})")
     args = parser.parse_args()
 
     jsonl_yol = os.path.join(OUT_DIR, "dataset.jsonl")
@@ -251,6 +278,104 @@ def main():
 
     if not client.indices.exists(index=OPENSEARCH_INDEX):
         raise SystemExit(f"'{OPENSEARCH_INDEX}' index'i yok.")
+
+    # ----------------------------------------------------------
+    # BOS INDEX KONTROLU  (asagidaki blok index_kontrol icinde)
+    # ----------------------------------------------------------
+    # En sik hata: "create_index --force" calistirilip belgeler
+    # yeniden YUKLENMEDEN relink denenmesi. Index bos oldugu icin
+    # her soru "aday yok" der ve eski surumde hepsi keep=0 olurdu.
+
+    child_sayisi = client.count(
+        index=OPENSEARCH_INDEX,
+        body={"query": {"term": {"chunk_type": "child"}}},
+    )["count"]
+
+    if child_sayisi == 0:
+        raise SystemExit(
+            f"\n'{OPENSEARCH_INDEX}' index'inde hic child chunk yok.\n"
+            "\nMuhtemelen index yeniden olusturuldu ama belgeler\n"
+            "henuz yuklenmedi. Once belgeleri yukle:\n"
+            "\n    uvicorn app.main:app --port 8080\n"
+            "    # arayuzden surukle-birak, ya da:\n"
+            "    curl -X POST localhost:8080/api/v1/documents/upload \\\n"
+            "         -F \"file=@/yol/belge.pdf\"\n"
+            "\nSonra bu komutu tekrar calistir. Veri setine\n"
+            "DOKUNULMADI."
+        )
+
+    print(f"Index'te {child_sayisi} child chunk var.")
+
+    # ----------------------------------------------------------
+    # BELGE ADI KARSILASTIRMASI
+    # ----------------------------------------------------------
+    # Sorgu document_name ile filtreliyor. Belge yeniden
+    # yuklenirken dosya adi degistiyse filtre hicbir sey
+    # dondurmez ve her soru "aday yok" der - kafa karistirici.
+    # Onceden karsilastirip acikca soyle.
+
+    agg = client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": 0,
+            "query": {
+                "bool": {
+                    "filter": [{"term": {"chunk_type": "child"}}]
+                }
+            },
+            "aggs": {
+                "belgeler": {
+                    "terms": {"field": "document_name", "size": 100}
+                }
+            },
+        },
+    )
+
+    index_belgeleri = {
+        kova["key"]
+        for kova in agg["aggregations"]["belgeler"]["buckets"]
+    }
+
+    veri_belgeleri = {
+        k.get("beklenen_belge")
+        for k in kayitlar
+        if k.get("beklenen_belge")
+    }
+
+    ortak = index_belgeleri & veri_belgeleri
+
+    if veri_belgeleri and not ortak:
+
+        print()
+        print("=" * 70)
+        print("BELGE ADI UYUSMUYOR")
+        print("=" * 70)
+        print("  Veri setindeki belge adlari index'te YOK. Belge")
+        print("  yeniden yuklenirken dosya adi degismis olabilir.")
+        print()
+        print("  Veri setinde:")
+        for ad in sorted(veri_belgeleri):
+            print(f"    {ad!r}")
+        print()
+        print("  Index'te:")
+        for ad in sorted(index_belgeleri):
+            print(f"    {ad!r}")
+        print()
+        print("  Iki secenek:")
+        print("    1) Belgeyi ESKI adiyla yeniden yukle "
+              "(index'i --force ile sifirla)")
+        print("    2) Devam et: belge filtresi otomatik gevsetilecek,")
+        print("       eslesme sadece metne gore yapilacak.")
+        print("=" * 70)
+        print()
+
+    elif veri_belgeleri - index_belgeleri:
+
+        print()
+        print("  UYARI: veri setindeki bazi belgeler index'te yok:")
+        for ad in sorted(veri_belgeleri - index_belgeleri):
+            print(f"    {ad!r}")
+        print()
 
     print()
     print("=" * 70)
@@ -332,6 +457,35 @@ def main():
             print(f"      {soru_id}  %{100*oran:.0f}  {sebep}")
         if len(basarisiz) > 10:
             print(f"      ... ve {len(basarisiz) - 10} tane daha")
+
+    # --------------------------------------------------------
+    # TOPLU BASARISIZLIK KORUMASI
+    # --------------------------------------------------------
+    # Sorularin yarisindan fazlasi baglanamadiysa sorun sorularda
+    # degil, bakilan index'te. Veri setini yok etmek yerine dur.
+
+    oran = len(basarisiz) / len(kayitlar) if kayitlar else 1.0
+
+    if oran > args.max_basarisiz:
+        print()
+        print("=" * 70)
+        print("DURDURULDU - DOSYAYA YAZILMADI")
+        print("=" * 70)
+        print(f"  {len(basarisiz)}/{len(kayitlar)} soru baglanamadi "
+              f"(%{100*oran:.0f}), esik %{100*args.max_basarisiz:.0f}.")
+        print()
+        print("  Bu oran neredeyse her zaman YANLIS INDEX demektir:")
+        print("    - belgeler yeniden yuklenmemis")
+        print("    - .env icindeki OPENSEARCH_INDEX farkli")
+        print("    - chunking cok degisti, kaynak metinler tutmuyor")
+        print()
+        print("  Index durumu:")
+        print("    curl -s localhost:8080/api/v1/stats")
+        print()
+        print("  Gercekten uygulamak istiyorsan esigi gevset:")
+        print("    python tools/bench_relink.py --apply --max-basarisiz 1.0")
+        print("=" * 70)
+        return
 
     if not args.apply:
         print()

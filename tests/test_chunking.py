@@ -32,6 +32,7 @@ from app.chunking.aware import (          # noqa: E402
     is_heading,
     split_sections,
     CHILD_MIN_CHARS,
+    SEGMENT_MIN_ICERIK,
 )
 
 
@@ -179,22 +180,33 @@ check("sayfa 2 onceki sayfanin bolumunu devraldi",
       [(p["page"], p["section"]) for p in sonuc["parents"]])
 
 
-# split_sections dogrudan
+# split_sections dogrudan.
+# NOT: govde SEGMENT_MIN_ICERIK'ten uzun olmali, yoksa segment
+# iceriksiz sayilip bir sonrakine tasinir (bkz. asagidaki bolum).
+G1 = "birinci bolumun govdesi " + "a" * 60
+G2 = "ikinci bolumun govdesi " + "b" * 60
+
 segmentler = split_sections(
-    ["BASLIK A", "govde 1", "BASLIK B", "govde 2"],
+    ["BASLIK A", G1, "BASLIK B", G2],
     "Document",
 )
 
 check("split_sections iki segment uretti", len(segmentler) == 2,
-      segmentler)
+      [(ad, len(sat)) for ad, sat in segmentler])
 
 check("segment adlari dogru",
       [ad for ad, _ in segmentler] == ["BASLIK A", "BASLIK B"],
       [ad for ad, _ in segmentler])
 
+# Sayfa basindaki basliksiz metin ONCEKI bolume ait olmali;
+# kisa olsa bile ileri tasinip yanlis basligin altina yazilmamali.
+onceki = split_sections(["sayfadan devam eden cumle.", "BASLIK"], "ONCEKI")
+
 check("baslik oncesi metin baslangic bolumunu alir",
-      split_sections(["girisi", "BASLIK"], "ONCEKI")[0][0] == "ONCEKI",
-      split_sections(["girisi", "BASLIK"], "ONCEKI"))
+      onceki[0][0] == "ONCEKI", onceki)
+
+check("baslik oncesi metin ileri tasinmadi",
+      "sayfadan devam eden cumle." in onceki[0][1], onceki)
 
 
 # ============================================================
@@ -234,6 +246,89 @@ check(f"tum child'larda baslik oneki ({len(sonuc['children'])} child)",
 check("onek tekrarlanmiyor",
       all(c["text"].count("BOLUM ADI") == 1 for c in sonuc["children"]),
       [c["text"].count("BOLUM ADI") for c in sonuc["children"]])
+
+
+# ============================================================
+# ICERIKSIZ BASLIK BIRLESTIRME  (C5 regresyonu)
+# ============================================================
+
+title("Ardisik basliklar sadece-baslik chunk uretmiyor")
+
+# Ilk C5 surumu her basligi kosulsuz yeni segment yapiyordu.
+# Canli sorguda ortaya cikan sonuc:
+#     section='5. Normatiflik'  text='5. Normatiflik'  (14 karakter)
+# Bu chunk'lar index'i kirletiyor ve "madde 5" gibi sorgularda
+# ARTICLE_BOOST ile yukari cikip gercek icerigi bastiriyordu.
+
+ardisik = (
+    "5. Normatiflik\n"
+    "6. Genellik\n"
+    "7. Baglayicilik\n\n"
+    "Hukuk kurallari yukaridaki ozellikleri tasir. " + "x" * 250
+)
+
+sonuc = aware_chunk_document(
+    [{"page": 26, "text": ardisik}], "d", "k.pdf"
+)
+
+minik = [
+    c for c in sonuc["children"]
+    if len(c["text"]) < SEGMENT_MIN_ICERIK
+]
+
+check("sadece basliktan olusan chunk yok", not minik,
+      [(c["section"], c["text"]) for c in minik])
+
+govde = " ".join(c["text"] for c in sonuc["children"])
+
+for baslik in ("5. Normatiflik", "6. Genellik", "7. Baglayicilik"):
+    check(f"{baslik!r} kaybolmadi", baslik in govde)
+
+check("son baslik section oldu",
+      sonuc["children"][0]["section"] == "7. Baglayicilik",
+      sonuc["children"][0]["section"])
+
+
+# Icerikli basliklar HALA ayrilmali - birlestirme fazla agresif olmasin
+ayri = (
+    "BIRINCI BOLUM\n"
+    "Sozlesmenin kurulmasi hakkinda metin. " + "x" * 200 + "\n\n"
+    "IKINCI BOLUM\n"
+    "Sozlesmenin feshi hakkinda metin. " + "y" * 200
+)
+
+sonuc = aware_chunk_document([{"page": 1, "text": ayri}], "d", "k.pdf")
+
+bolumler = {p["section"] for p in sonuc["parents"]}
+
+check("icerikli basliklar ayri segmentte kaliyor",
+      bolumler == {"BIRINCI BOLUM", "IKINCI BOLUM"}, bolumler)
+
+
+# Sadece basliklardan olusan sayfa: hicbir satir kaybolmamali
+sonuc = aware_chunk_document(
+    [{"page": 1, "text": "BASLIK A\nBASLIK B\nBASLIK C"}],
+    "d", "k.pdf",
+)
+
+govde = " ".join(c["text"] for c in sonuc["children"])
+
+check("tamami baslik olan sayfada satir kaybolmuyor",
+      all(b in govde for b in ("BASLIK A", "BASLIK B", "BASLIK C")),
+      govde)
+
+
+# split_sections dogrudan
+segmentler = split_sections(
+    ["5. Normatiflik", "6. Genellik", "7. X", "icerik " + "z" * 60],
+    "Document",
+)
+
+check("iceriksiz basliklar tek segmentte birlesti",
+      len(segmentler) == 1, [(a, len(b)) for a, b in segmentler])
+
+check("birlesen segmentte tum satirlar var",
+      len(segmentler[0][1]) == 4, segmentler[0][1])
 
 
 # ============================================================

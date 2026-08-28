@@ -18,77 +18,80 @@
     "bozulmus_satir": 0.0
   },
   "yapilandirma_imzalari": {
-    "93e4b2e327": 56
+    "0309363fbe": 56
   },
   "sonuclardaki_belgeler": [
     "Özel Hukuk Ve Hukuk Usulü.pdf"
   ],
-  "recall@1": 46.4,
-  "ndcg@1": 0.4643,
-  "recall@3": 48.2,
-  "ndcg@3": 0.4732,
-  "recall@5": 51.8,
-  "ndcg@5": 0.4878,
-  "recall@10": 51.8,
-  "ndcg@10": 0.4878,
-  "mrr": 0.4783,
-  "chunk_hit": 51.8,
-  "parent_hit": 50.0,
-  "parent_aday_hit": 51.8,
-  "context_penceresinde_kayip": 1.8,
-  "sayfa_hit": 64.3,
-  "ortalama_rank": 1.31,
-  "hic_bulunamayan": 48.2,
-  "ortalama_ortak_aday": 3.3,
+  "recall@1": 0.0,
+  "ndcg@1": 0.0,
+  "recall@3": 0.0,
+  "ndcg@3": 0.0,
+  "recall@5": 0.0,
+  "ndcg@5": 0.0,
+  "recall@10": 0.0,
+  "ndcg@10": 0.0,
+  "mrr": 0.0,
+  "chunk_hit": 0.0,
+  "parent_hit": 0.0,
+  "parent_aday_hit": 0.0,
+  "context_penceresinde_kayip": 0.0,
+  "sayfa_hit": 0.0,
+  "ortalama_rank": null,
+  "hic_bulunamayan": 100.0,
+  "ortalama_ortak_aday": 19.0,
+  "vector_havuz_dolu": 100.0,
+  "bm25_havuz_dolu": 98.2,
+  "rerank_gormedigi_aday": 0.0,
   "madde_iceren_soru": 16.1,
   "judge_calisti": 0,
   "gecikme": {
     "embedding": {
       "n": 56,
-      "ortalama": 0.0368,
+      "ortalama": 0.0384,
       "p50": 0.0184,
-      "p95": 0.0258,
-      "max": 0.9655
+      "p95": 0.0273,
+      "max": 1.0138
     },
     "vector_search": {
       "n": 56,
-      "ortalama": 0.015,
-      "p50": 0.0072,
-      "p95": 0.0283,
-      "max": 0.133
+      "ortalama": 0.0072,
+      "p50": 0.006,
+      "p95": 0.0085,
+      "max": 0.0634
     },
     "bm25_search": {
       "n": 56,
-      "ortalama": 0.007,
-      "p50": 0.0059,
-      "p95": 0.0087,
-      "max": 0.0536
+      "ortalama": 0.0057,
+      "p50": 0.0053,
+      "p95": 0.0079,
+      "max": 0.0171
     },
     "fusion": {
       "n": 56,
-      "ortalama": 0.0001,
-      "p50": 0.0001,
-      "p95": 0.0002,
-      "max": 0.0002
+      "ortalama": 0.0003,
+      "p50": 0.0003,
+      "p95": 0.0004,
+      "max": 0.0005
     },
     "rerank": {
       "n": 56,
-      "ortalama": 1.2062,
-      "p50": 1.2478,
-      "p95": 1.5961,
-      "max": 2.3018
+      "ortalama": 2.3171,
+      "p50": 2.2677,
+      "p95": 2.8344,
+      "max": 3.4067
     },
     "parent_fetch": {
       "n": 56,
-      "ortalama": 0.0056,
-      "p50": 0.0043,
-      "p95": 0.0091,
-      "max": 0.0095
+      "ortalama": 0.0038,
+      "p50": 0.0029,
+      "p95": 0.0083,
+      "max": 0.0114
     }
   },
   "uctan_uca": {
-    "ortalama": 1.27,
-    "p50": 1.28,
-    "p95": 1.63
+    "ortalama": 2.37,
+    "p50": 2.3,
+    "p95": 2.87
   }
 }

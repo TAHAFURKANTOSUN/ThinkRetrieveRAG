@@ -267,6 +267,7 @@ def main():
         "rrf_k": retrieval.RRF_K,
         "vector_w": retrieval.VECTOR_WEIGHT,
         "bm25_w": retrieval.BM25_WEIGHT,
+        "vector_cand": retrieval.VECTOR_CANDIDATE_K,
         "bm25_cand": retrieval.BM25_CANDIDATE_K,
         "rerank_cand": retrieval.RERANK_CANDIDATES,
         "article_boost": retrieval.ARTICLE_BOOST,
@@ -366,6 +367,10 @@ def main():
             # Bu satirlar "hatali" degil; sonuc uretildi. Ama
             # ozette ayri raporlaniyorlar cunku olculen sistem
             # amaclanan sistem degil.
+
+            satir["vector_dolu"] = zamanlar.get("vector_dolu")
+            satir["bm25_dolu"] = zamanlar.get("bm25_dolu")
+            satir["rerank_kirpilan"] = zamanlar.get("rerank_kirpilan")
 
             satir["rerank_ok"] = zamanlar.get("rerank_ok")
             satir["bm25_ok"] = zamanlar.get("bm25_ok")
@@ -759,6 +764,26 @@ def ozetle(sonuc_yol, top_k, elenen=0):
     if ortak:
         ozet["ortalama_ortak_aday"] = round(sum(ortak) / len(ortak), 1)
 
+    # ---- aday havuzu teshisi ----
+    dolu_v = [s for s in gecerli if s.get("vector_dolu") is not None]
+    if dolu_v:
+        ozet["vector_havuz_dolu"] = yuzde(
+            sum(1 for s in dolu_v if s.get("vector_dolu")), len(dolu_v)
+        )
+
+    dolu_b = [s for s in gecerli if s.get("bm25_dolu") is not None]
+    if dolu_b:
+        ozet["bm25_havuz_dolu"] = yuzde(
+            sum(1 for s in dolu_b if s.get("bm25_dolu")), len(dolu_b)
+        )
+
+    kirp = [
+        s["rerank_kirpilan"] for s in gecerli
+        if isinstance(s.get("rerank_kirpilan"), (int, float))
+    ]
+    if kirp:
+        ozet["rerank_gormedigi_aday"] = round(sum(kirp) / len(kirp), 1)
+
     maddeli = sum(1 for s in gecerli if s.get("madde_terimleri"))
     ozet["madde_iceren_soru"] = yuzde(maddeli, n)
 
@@ -964,6 +989,17 @@ def yazdir(ozet):
         print(f"      (parent_aday_hit %{ozet.get('parent_aday_hit')}"
               f" -> parent_hit %{ozet.get('parent_hit')})")
         print("      MAX_PARENTS / MAX_CONTEXT_CHARS'i yukseltmeyi dusun")
+
+    if ozet.get("rerank_gormedigi_aday"):
+        print()
+        print("  ADAY HAVUZU")
+        print(f"    vector havuz dolu  %{ozet.get('vector_havuz_dolu')}"
+              "   (tavana dayaniyorsa VECTOR_CANDIDATE_K'yi arttir)")
+        print(f"    bm25 havuz dolu    %{ozet.get('bm25_havuz_dolu')}"
+              "   (BM25_CANDIDATE_K)")
+        print(f"    reranker'in HIC gormedigi aday: "
+              f"{ozet['rerank_gormedigi_aday']}"
+              "   <<< RERANK_CANDIDATES kirpiyor")
 
     if "ortalama_ortak_aday" in ozet:
         print(f"  Ortak aday         {ozet['ortalama_ortak_aday']}"

@@ -76,7 +76,19 @@ BM25_WEIGHT = float(
 
 # BM25 tarafindan kac aday cekilecek
 BM25_CANDIDATE_K = int(
-    os.getenv("BM25_CANDIDATE_K", "20")
+    os.getenv("BM25_CANDIDATE_K", "60")
+)
+
+
+# Vektor (kNN) tarafindan kac aday cekilecek.
+#
+# Eskiden bu deger retrieve()'in imzasinda SABITTI (candidate_k=20)
+# ve .env'den degistirilemiyordu. BM25 tarafi env'den okunurken
+# vektor tarafinin sabit kalmasi ablasyonu imkansiz kiliyordu:
+# olculen kosuda aday_vector her soruda tam 20 cikti, yani havuz
+# surekli tavana dayaniyordu ve genisletilemiyordu.
+VECTOR_CANDIDATE_K = int(
+    os.getenv("VECTOR_CANDIDATE_K", "60")
 )
 
 
@@ -91,9 +103,51 @@ SECTION_BOOST = float(
 
 
 # Rerank'e kac aday gonderilecek (fuzyon sonrasi)
+#
+# ============================================================
+# KURAL: RERANK_CANDIDATES >= VECTOR_CANDIDATE_K + BM25_CANDIDATE_K
+# ============================================================
+# Bu degerin altinda kalirsa, OpenSearch'ten CEKILMIS ve parasi
+# odenmis adaylar reranker'a hic ulasmadan atiliyor.
+#
+# 56 soruluk olcumde etkisi (Ozel Hukuk Ve Hukuk Usulu.pdf):
+#
+#   havuz  rerank   fuzyon  gorulen  atilan   Recall@5
+#   20/20     20      36.7     20      16.7      %51.8
+#   40/40     40      72.9     40      32.9      %76.8
+#   20/20     80      36.7     36.7     0        %82.1   <--
+#   60/60    120     108.7    108.7     0        %85.7
+#
+# Ucuncu satira dikkat: KUCUK havuz + kirpma yok, BUYUK havuz +
+# kirpma var'dan daha iyi sonuc verdi. Yani darbogaz havuzun
+# genisligi degil, fuzyon sonrasi kirpmaydi.
 RERANK_CANDIDATES = int(
-    os.getenv("RERANK_CANDIDATES", "20")
+    os.getenv("RERANK_CANDIDATES", "120")
 )
+
+
+# ============================================================
+# YAPILANDIRMA TUTARLILIK KONTROLU
+# ============================================================
+# Sessiz kalite kaybini onler: kirpma olculebilir bir sorun
+# olmasaydi kimse fark etmezdi (Recall@5 %85.7 -> %76.8).
+
+_havuz_toplam = VECTOR_CANDIDATE_K + (
+    BM25_CANDIDATE_K if HYBRID_ENABLED else 0
+)
+
+if RERANK_CANDIDATES < _havuz_toplam:
+    print(
+        "[RETRIEVAL] UYARI: RERANK_CANDIDATES=%s < havuz toplami %s "
+        "(vector %s + bm25 %s). Cekilen adaylarin bir kismi "
+        "reranker'a ulasmadan atilacak; recall dusuk cikar."
+        % (
+            RERANK_CANDIDATES,
+            _havuz_toplam,
+            VECTOR_CANDIDATE_K,
+            BM25_CANDIDATE_K if HYBRID_ENABLED else 0,
+        )
+    )
 
 
 # ============================================================
@@ -390,8 +444,15 @@ def reciprocal_rank_fusion(
 def retrieve(
     query: str,
     top_k: int = 5,
-    candidate_k: int = 20
+    candidate_k: int = None
 ):
+    """candidate_k verilmezse VECTOR_CANDIDATE_K (.env) kullanilir.
+
+    Acikca deger gecen eski cagrilar aynen calismaya devam eder.
+    """
+
+    if candidate_k is None:
+        candidate_k = VECTOR_CANDIDATE_K
 
     client = get_client()
     embedding_model = get_mursit()
@@ -513,6 +574,19 @@ def retrieve(
 
     timings["vector_count"] = len(vector_hits)
     timings["bm25_count"] = len(bm25_hits)
+
+    # Havuz tavana dayandi mi? Ikisi de doluysa aday sayisini
+    # arttirmak recall'i yukseltebilir - olcumde gorunur olsun.
+    timings["vector_dolu"] = len(vector_hits) >= candidate_k
+    timings["bm25_dolu"] = (
+        bool(bm25_hits) and len(bm25_hits) >= BM25_CANDIDATE_K
+    )
+
+    # Fuzyon RERANK_CANDIDATES'a kirpilmadan ONCE kac aday vardi.
+    # Aradaki fark reranker'in HIC gormedigi aday sayisi.
+    timings["rerank_kirpilan"] = max(
+        0, len(child_hits) - RERANK_CANDIDATES
+    )
 
     timings["overlap"] = sum(
         1 for hit in child_hits
@@ -690,3 +764,117 @@ def retrieve(
             parents
 
     }
+
+
+# ============================================================
+# TESHIS  (python -m app.retrieval)
+# ============================================================
+# Bu dosya bir MODUL, betik degil. Dogrudan "python retrieval.py"
+# calistirilamaz cunku mutlak import kullaniyor (from app....) ve
+# proje kokunun sys.path'te olmasi gerekiyor.
+#
+# Dogru kullanim - PROJE KOKUNDEN:
+#
+#     python -m app.retrieval                 yapilandirmayi goster
+#     python -m app.retrieval "madde 5 nedir" gercek sorgu calistir
+#
+# Argumansiz calistirmak embedding modelini YUKLEMEZ, sadece
+# ayarlari basar. Ayar degistirdikten sonra dogrulamak icin.
+
+
+def _yapilandirmayi_yazdir():
+
+    havuz = VECTOR_CANDIDATE_K + (
+        BM25_CANDIDATE_K if HYBRID_ENABLED else 0
+    )
+
+    print()
+    print("=" * 62)
+    print("RETRIEVAL YAPILANDIRMASI")
+    print("=" * 62)
+    print(f"  HYBRID_ENABLED       {HYBRID_ENABLED}")
+    print(f"  RRF_K                {RRF_K}")
+    print(f"  VECTOR_WEIGHT        {VECTOR_WEIGHT}")
+    print(f"  BM25_WEIGHT          {BM25_WEIGHT}")
+    print(f"  ARTICLE_BOOST        {ARTICLE_BOOST}")
+    print(f"  SECTION_BOOST        {SECTION_BOOST}")
+    print()
+    print("  ADAY SAYILARI")
+    print(f"    VECTOR_CANDIDATE_K {VECTOR_CANDIDATE_K}")
+    print(f"    BM25_CANDIDATE_K   {BM25_CANDIDATE_K}"
+          + ("" if HYBRID_ENABLED else "   (hibrit kapali, kullanilmiyor)"))
+    print(f"    RERANK_CANDIDATES  {RERANK_CANDIDATES}")
+    print()
+
+    if RERANK_CANDIDATES < havuz:
+        atilan = havuz - RERANK_CANDIDATES
+        print(f"  [SORUN] Kural bozuk: {RERANK_CANDIDATES} < {havuz}")
+        print(f"          En fazla {atilan} aday reranker'a ulasmadan")
+        print("          atilacak. Recall sessizce duser.")
+        print(f"          Cozum: RERANK_CANDIDATES={havuz} (ya da uzeri)")
+    else:
+        print(f"  [OK] Kural saglaniyor: {RERANK_CANDIDATES} >= {havuz}")
+        print("       Cekilen her aday reranker'a ulasiyor.")
+
+    print("=" * 62)
+
+
+def _sorgu_calistir(query, top_k=5):
+
+    print(f"\nSorgu: {query!r}")
+    print("Embedding modeli yukleniyor (ilk seferde ~1 dk)...")
+
+    sonuc = retrieve(query=query, top_k=top_k)
+
+    t = last_timings
+
+    print()
+    print("=" * 62)
+    print("ASAMALAR")
+    print("=" * 62)
+    for ad in ("embedding", "vector_search", "bm25_search",
+               "fusion", "rerank", "parent_fetch", "total"):
+        if ad in t:
+            print(f"  {ad:<16}{t[ad]:>8.3f} sn")
+
+    print()
+    print(f"  aday vector      {t.get('vector_count')}"
+          f"   (havuz dolu: {t.get('vector_dolu')})")
+    print(f"  aday bm25        {t.get('bm25_count')}"
+          f"   (havuz dolu: {t.get('bm25_dolu')})")
+    print(f"  fuzyon sonrasi   {t.get('fused_count')}")
+    print(f"  ortak aday       {t.get('overlap')}")
+    print(f"  reranker'in gormedigi  {t.get('rerank_kirpilan')}")
+    print(f"  rerank calisti   {t.get('rerank_ok')}"
+          f"   bm25 calisti {t.get('bm25_ok')}")
+
+    if t.get("article_terms"):
+        print(f"  madde terimleri  {t['article_terms']}")
+
+    print()
+    print("=" * 62)
+    print(f"SONUCLAR  ({len(sonuc['children'])} child, "
+          f"{len(sonuc['parents'])} parent)")
+    print("=" * 62)
+
+    for index, hit in enumerate(sonuc["children"], start=1):
+        src = hit["_source"]
+        skor = hit.get("_rerank_score")
+        print(f"\n  [{index}] s.{src.get('page')} "
+              f"bolum={(src.get('section') or '-')[:34]!r}"
+              + (f"  rerank={skor:.4f}" if isinstance(skor, float) else ""))
+        print(f"      {(src.get('text') or '')[:150].strip()}...")
+
+
+if __name__ == "__main__":
+
+    import sys
+
+    _yapilandirmayi_yazdir()
+
+    if len(sys.argv) > 1:
+        _sorgu_calistir(" ".join(sys.argv[1:]))
+    else:
+        print()
+        print("Gercek bir sorgu denemek icin:")
+        print('  python -m app.retrieval "sozlesmenin feshi nedir"')

@@ -15,6 +15,11 @@ CHILD_MIN_CHARS = 150
 # Bundan uzunsa numarali liste maddesi ya da normal cumledir.
 HEADING_MAX_CHARS = 90
 
+# Bir segmentin kendi basina chunk olabilmesi icin baslik DISINDA
+# en az bu kadar karakter icermesi gerekir. Altinda kalirsa
+# satirlari BIR SONRAKI segmente tasinir - atilmaz.
+SEGMENT_MIN_ICERIK = 40
+
 # Her child chunk'in basina "<bolum>\n\n" oneki konsun mu.
 # Basligi gomme vektorune ve BM25'e tasir; basligin kendisiyle
 # sorulan sorularda ("sozlesmenin feshi nedir") recall'i artirir.
@@ -447,6 +452,16 @@ def create_parent_chunks(
 # SAYFAYI BASLIK SEGMENTLERINE AYIR
 # ============================================================
 
+def _icerik_uzunlugu(satirlar):
+    """Baslik olmayan satirlarin toplam karakter sayisi."""
+
+    return sum(
+        len(line.strip())
+        for line in satirlar
+        if line.strip() and not is_heading(line)
+    )
+
+
 def split_sections(lines, baslangic_bolumu):
     """Satirlari (bolum_adi, satirlar) segmentlerine ayirir.
 
@@ -461,15 +476,27 @@ def split_sections(lines, baslangic_bolumu):
         beklenen_bolum = "PARA ILE SATILMAZ."
     ...bir hukuk metni parcasi icin.
 
-    Bunun iki ayri zarari vardi:
-      1. SECTION_BOOST=2.0 ile BM25'te section.text alanina
-         agirlik veriliyor -> cop veriye agirlik.
-      2. build_context() T1'e "Bolum: ..." satirini gosteriyor
-         -> model yanlis baglam bilgisi okuyor.
-
     Baslik satiri segmentin metninde DE tutuluyor (C6): eskiden
     `continue` ile atlanip tamamen siliniyordu, yani "SOZLESMENIN
     FESHI" ifadesi hicbir chunk govdesinde gecmiyordu.
+
+    ------------------------------------------------------------
+    ICERIKSIZ BASLIK BIRLESTIRME
+    ------------------------------------------------------------
+    Ilk C5 surumu her basligi kosulsuz yeni segment yapiyordu.
+    Ardisik basliklarda (alt bolum listeleri, icindekiler benzeri
+    bloklar) bu, SADECE BASLIKTAN OLUSAN chunk'lar uretiyordu:
+
+        section='5. Normatiflik'   text='5. Normatiflik'   (14 karakter)
+        section='6. Genellik'      text='6. Genellik'      (11 karakter)
+
+    Bunlar index'i kirletiyor ve "madde 5" gibi sorgularda
+    ARTICLE_BOOST ile yukari cikip gercek icerigi bastiriyor.
+
+    Cozum: bir segmentte baslik disinda SEGMENT_MIN_ICERIK
+    karakterden az metin varsa segment yayinlanmaz; satirlari
+    bir sonraki segmente TASINIR. Hicbir satir atilmaz, sadece
+    icerikli bir komsuya baglanir.
 
     Doner: [(bolum_adi, [satir, ...]), ...]
     """
@@ -480,24 +507,54 @@ def split_sections(lines, baslangic_bolumu):
 
     tampon = []
 
+    # Icerigi yetersiz oldugu icin ileri tasinan satirlar
+    bekleyen = []
+
+    # tampon kendi basligiyla mi basladi?
+    tampon_baslikli = False
+
     for line in lines:
 
         if is_heading(line):
 
-            if tampon:
-                segmentler.append((bolum, tampon))
+            dolu = any(satir.strip() for satir in tampon)
+
+            # Ileri tasima SADECE kendi basligi olan segmentler
+            # icin gecerli. Sayfanin basindaki basliksiz metin
+            # ONCEKI bolume ait; ileri tasinirsa bir sonraki
+            # basligin altina yanlis etiketle yazilir.
+            yeterli = (
+                _icerik_uzunlugu(tampon) >= SEGMENT_MIN_ICERIK
+                or (dolu and not tampon_baslikli)
+            )
+
+            if yeterli:
+
+                segmentler.append((bolum, bekleyen + tampon))
+
+                bekleyen = []
+
+            else:
+
+                # Bu segmentte anlamli icerik yok. Satirlari at
+                # DEGIL, bir sonraki segmente tasi.
+                bekleyen = bekleyen + tampon
 
             bolum = normalize_heading(line)
 
             # C6: basligi metinde tut
             tampon = [line]
 
+            tampon_baslikli = True
+
             continue
 
         tampon.append(line)
 
-    if tampon:
-        segmentler.append((bolum, tampon))
+    # Son segment: icerigi yetersiz olsa bile atilamaz,
+    # tasinacak bir sonraki segment yok.
+    if bekleyen or [x for x in tampon if x.strip()]:
+        segmentler.append((bolum, bekleyen + tampon))
 
     return segmentler
 
