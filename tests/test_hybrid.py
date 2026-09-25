@@ -229,7 +229,13 @@ R.get_client = lambda: fake
 
 result = R.retrieve("Madde 5 sozlesmenin feshi", top_k=3)
 
-check("donus sekli korunmus", set(result) == {"children", "parents"})
+check(
+    "donus sekli korunmus (+timings)",
+    {"children", "parents"} <= set(result)
+    and isinstance(result.get("timings"), dict)
+    and result["timings"] is not R.last_timings,
+    set(result),
+)
 check("kNN + BM25 + parent = 3 sorgu", len(fake.bodies) == 3, len(fake.bodies))
 check("rerank'e fuzyonlanmis liste gitti", rerank_input["n"] == 5, rerank_input["n"])
 check("children top_k kadar", len(result["children"]) == 3)

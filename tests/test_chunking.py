@@ -397,6 +397,89 @@ check("child metinleri bos degil",
 
 
 # ============================================================
+# 2026-09-24: bos satirsiz PDF sayfasi + deterministik ID
+# ============================================================
+
+from app.chunking.aware import (             # noqa: E402
+    CHILD_MAX_CHARS,
+    PARENT_MAX_CHARS,
+)
+
+# PyMuPDF get_text("text") tarzi: satirlar tek \n, bos satir yok.
+# Eskiden bu sayfa TEK parent + ayni boyutta TEK child oluyordu.
+satir = ("Sozlesmenin feshi halinde taraflar karsilikli edimlerini "
+         "iade etmekle yukumludur ve bu sure icinde bildirim yapilir.")
+pdf_sayfa = "\n".join(f"{satir} ({i})" for i in range(40))
+
+sonuc = aware_chunk_document([{"page": 1, "text": pdf_sayfa}], "d", "t.pdf")
+
+check("bos satirsiz sayfa birden fazla parent'a bolundu",
+      len(sonuc["parents"]) >= 2, [len(p["text"]) for p in sonuc["parents"]])
+check("parent'lar PARENT_MAX_CHARS'i asmiyor",
+      all(len(p["text"]) <= PARENT_MAX_CHARS for p in sonuc["parents"]),
+      [len(p["text"]) for p in sonuc["parents"]])
+check("child'lar CHILD_MAX_CHARS'i asmiyor (onek payiyla)",
+      all(len(c["text"]) <= CHILD_MAX_CHARS + 200 for c in sonuc["children"]),
+      [len(c["text"]) for c in sonuc["children"]])
+
+hepsi = " ".join(c["text"] for c in sonuc["children"])
+check("bolmede satir kaybolmadi",
+      all(f"({i})" in hepsi for i in range(40)))
+
+# Tek satirlik dev paragraf (satir sonu bile yok)
+dev = " ".join(f"Cumle numarasi {i} burada biter." for i in range(300))
+sonuc = aware_chunk_document([{"page": 1, "text": dev}], "d", "t.pdf")
+check("satir sonsuz dev metin de bolundu",
+      all(len(p["text"]) <= PARENT_MAX_CHARS for p in sonuc["parents"])
+      and len(sonuc["children"]) > 5)
+check("dev metinde cumle kaybolmadi",
+      all(f"numarasi {i} " in " ".join(c["text"] for c in sonuc["children"])
+          for i in range(300)))
+
+# Deterministik ID
+a = aware_chunk_document([{"page": 1, "text": pdf_sayfa}], "d1", "a.pdf",
+                         id_seed="abc")
+b = aware_chunk_document([{"page": 1, "text": pdf_sayfa}], "d2", "b.pdf",
+                         id_seed="abc")
+c = aware_chunk_document([{"page": 1, "text": pdf_sayfa}], "d3", "c.pdf",
+                         id_seed="xyz")
+
+check("ayni tohum -> ayni chunk_id'ler",
+      [x["chunk_id"] for x in a["children"]] ==
+      [x["chunk_id"] for x in b["children"]])
+check("ayni tohum -> ayni parent_id'ler",
+      [x["chunk_id"] for x in a["parents"]] ==
+      [x["chunk_id"] for x in b["parents"]])
+check("farkli tohum -> farkli ID'ler",
+      not set(x["chunk_id"] for x in a["children"]) &
+      set(x["chunk_id"] for x in c["children"]))
+check("deterministik ID'ler benzersiz",
+      len({x["chunk_id"] for x in a["children"] + a["parents"]}) ==
+      len(a["children"]) + len(a["parents"]))
+check("ID oneki korunuyor",
+      all(x["chunk_id"].startswith("child_") for x in a["children"])
+      and all(x["chunk_id"].startswith("parent_") for x in a["parents"]))
+
+
+# ============================================================
+# 2026-09-24: TXT kodlama (cp1254)
+# ============================================================
+
+try:
+    from app.documents.parser import decode_text   # noqa: E402
+except ImportError:
+    decode_text = None
+
+if decode_text:
+    metin = "Şirket işçiyi ğ ı ş ç ö ü İŞÇİ"
+    check("cp1254 Turkce harfler korunuyor",
+          decode_text(metin.encode("cp1254")) == metin)
+    check("utf-8 korunuyor", decode_text(metin.encode("utf-8")) == metin)
+    check("utf-8 BOM atiliyor",
+          decode_text(metin.encode("utf-8-sig")) == metin)
+
+
+# ============================================================
 print()
 print("=" * 70)
 print(f"GECEN: {passed}   KALAN: {failed}")

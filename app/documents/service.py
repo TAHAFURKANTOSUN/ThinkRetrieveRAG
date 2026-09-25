@@ -1,3 +1,4 @@
+import hashlib
 import os
 import uuid
 
@@ -15,14 +16,43 @@ from app.embeddings.mursit import (
 
 from app.opensearch.documents import (
     bulk_index_documents,
-    refresh_index
+    refresh_index,
+    delete_document,
+    find_document_by_content,
 )
+
+
+class DuplicateDocumentError(ValueError):
+    """Ayni icerikte bir belge zaten index'te."""
+
+    def __init__(self, existing):
+        self.existing = existing or {}
+        super().__init__(
+            f"Ayni icerik zaten yuklu: {self.existing.get('name')}"
+        )
+
+
+def file_sha256(path):
+
+    digest = hashlib.sha256()
+
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+
+    return digest.hexdigest()
 
 
 UPLOAD_DIR = os.getenv(
     "UPLOAD_DIR",
     "uploads"
 )
+
+# Kac child bir seferde embed + index edilsin
+INDEX_SLICE = int(os.getenv("INDEX_SLICE", "500"))
+
+# SentenceTransformer batch buyuklugu (GPU bellegi)
+EMBED_BATCH_SIZE = int(os.getenv("EMBED_BATCH_SIZE", "32"))
 
 
 class DocumentService:
@@ -48,6 +78,20 @@ class DocumentService:
         document_id = (
             str(uuid.uuid4())
         )
+
+        content_sha256 = file_sha256(file_path)
+
+        # Icerik bazli yinelenen belge kontrolu. OpenSearch'e
+        # ulasilamazsa kontrol atlanir; asil hata indekslemede
+        # zaten yuzeye cikar.
+        try:
+            existing = find_document_by_content(content_sha256)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[{document_id}] Icerik kontrolu yapilamadi: {exc!r}")
+            existing = None
+
+        if existing:
+            raise DuplicateDocumentError(existing)
 
 
         # ====================================================
@@ -84,7 +128,10 @@ class DocumentService:
 
             document_id,
 
-            original_name
+            original_name,
+
+            # Ayni dosya -> ayni chunk_id'ler (benchmark kalici)
+            id_seed=content_sha256,
         )
 
 
@@ -114,49 +161,13 @@ class DocumentService:
         )
 
 
-        # ====================================================
-        # 3. PARENT INDEXING (bulk)
-        # ====================================================
-
         for parent in parents:
 
             parent["file_type"] = file_type
 
             parent["file_size"] = file_size
 
-
-        bulk_index_documents(parents)
-
-
-        # ====================================================
-        # 4. CHILD EMBEDDING
-        # ====================================================
-
-        child_texts = [
-
-            child["text"]
-
-            for child in children
-
-        ]
-
-
-        print(
-            f"[{document_id}] "
-            "Creating embeddings..."
-        )
-
-
-        embeddings = (
-            self.embedding_model.encode(
-                child_texts
-            )
-        )
-
-
-        # ====================================================
-        # 5. CHILD INDEXING (bulk)
-        # ====================================================
+            parent["content_sha256"] = content_sha256
 
         for child in children:
 
@@ -164,11 +175,70 @@ class DocumentService:
 
             child["file_size"] = file_size
 
+            child["content_sha256"] = content_sha256
 
-        bulk_index_documents(
-            children,
-            list(embeddings)
-        )
+
+        # ====================================================
+        # 3-5. INDEXLEME (parent -> embedding -> child)
+        # ====================================================
+        # Parent'lar child'lardan ONCE yaziliyor. Embedding ya da
+        # child bulk'u patlarsa (GPU OOM, OpenSearch timeout)
+        # index'te child'siz yetim parent'lar kaliyordu: belge
+        # listede "Hazir" gorunuyor ama hicbir sorguda cikmiyordu.
+        # Simdi hata durumunda bu document_id'ye ait her sey
+        # siliniyor; yukleme ya tam ya hic.
+
+        try:
+
+            bulk_index_documents(parents)
+
+
+            # Child'lar dilim dilim: embedding + bulk her dilim
+            # icin ayri. Eskiden 400 sayfalik PDF'in ~1500 child'i
+            # tek encode() + tek bulk'ta gidiyordu; bellek ve
+            # request_timeout riski.
+            print(
+                f"[{document_id}] "
+                f"Creating embeddings ({len(children)} child, "
+                f"{INDEX_SLICE} luk dilimler)..."
+            )
+
+            for start in range(0, len(children), INDEX_SLICE):
+
+                dilim = children[start:start + INDEX_SLICE]
+
+                embeddings = self.embedding_model.encode(
+                    [child["text"] for child in dilim],
+                    batch_size=EMBED_BATCH_SIZE,
+                )
+
+                bulk_index_documents(
+                    dilim,
+                    list(embeddings)
+                )
+
+                print(
+                    f"[{document_id}] "
+                    f"  {min(start + INDEX_SLICE, len(children))}"
+                    f"/{len(children)}"
+                )
+
+        except Exception:
+
+            print(
+                f"[{document_id}] Indexleme basarisiz, "
+                "kismi kayitlar siliniyor..."
+            )
+
+            try:
+                delete_document(document_id)
+            except Exception as cleanup_exc:  # noqa: BLE001
+                print(
+                    f"[{document_id}] Temizlik de basarisiz: "
+                    f"{cleanup_exc!r}"
+                )
+
+            raise
 
 
         # ====================================================
@@ -203,4 +273,4 @@ class DocumentService:
 
             "pages":
                 len(pages)
-        }
+        }

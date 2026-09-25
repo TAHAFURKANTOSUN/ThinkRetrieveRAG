@@ -174,9 +174,14 @@ def get_documents():
 
                             "size": 1,
 
+                            # file_type / file_size asagida okunuyor;
+                            # eskiden istenmedigi icin arayuzde her
+                            # belge "-" / "0 B" gorunuyordu.
                             "_source": [
                                 "document_id",
-                                "document_name"
+                                "document_name",
+                                "file_type",
+                                "file_size"
                             ]
 
                         }
@@ -253,3 +258,40 @@ def get_documents():
 
 
     return documents
+
+
+def find_document_by_content(content_sha256):
+    """Ayni icerige sahip belge zaten index'te mi.
+
+    Doner: {"id": ..., "name": ...} ya da None.
+
+    Yinelenen belge kontrolu eskiden sadece dosya ADINA
+    bakiyordu: ayni icerik farkli adla iki kez indekslenebiliyordu.
+    chunk_id'ler artik icerikten turetildigi icin (aware.py
+    make_id_factory) ayni icerigin ikinci kez yazilmasi ilk
+    belgenin chunk'larinin UZERINE yazmak demek; bu kontrol onu
+    da engelliyor.
+    """
+
+    response = get_client().search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": 1,
+            "_source": ["document_id", "document_name"],
+            "query": {
+                "term": {"content_sha256": content_sha256}
+            },
+        },
+    )
+
+    hits = response["hits"]["hits"]
+
+    if not hits:
+        return None
+
+    source = hits[0]["_source"]
+
+    return {
+        "id": source.get("document_id"),
+        "name": source.get("document_name"),
+    }

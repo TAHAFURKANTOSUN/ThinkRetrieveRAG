@@ -3,7 +3,7 @@ import logging
 import os
 import shutil
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pathlib import Path
 
@@ -42,7 +42,8 @@ from app.t1_client_streaming import (
 )
 
 from app.documents.service import (
-    DocumentService
+    DocumentService,
+    DuplicateDocumentError,
 )
 
 from app.opensearch.documents import (
@@ -54,6 +55,10 @@ from app.opensearch.documents import (
 # GLM yapilandirilmamissa modul yuklenir ama pasif kalir.
 from app import verifier
 from app import glm_client
+
+# Soru-cevap hafizasi: ara cevap -> benzer ornekler -> son cevap.
+# Hafiza yoksa / bossa / kapaliysa akis eski tek turlu hale doner.
+from app import qa_memory
 
 
 # ============================================================
@@ -146,6 +151,13 @@ UPLOAD_DIR.mkdir(
 )
 
 
+# Tek dosya ust siniri. Eskiden shutil.copyfileobj disk dolana
+# kadar yaziyordu.
+MAX_UPLOAD_BYTES = int(
+    float(os.getenv("MAX_UPLOAD_MB", "50")) * 1024 * 1024
+)
+
+
 # ============================================================
 # SERVICE
 # ============================================================
@@ -190,9 +202,11 @@ def verifier_health(probe: bool = False):
 
 class ChatRequest(BaseModel):
 
-    message: str
+    message: str = Field(max_length=4000)
 
-    top_k: int = 5
+    # Sinirsizdi; top_k=10000 reranker'a ve parent sorgusuna
+    # oldugu gibi gidiyordu.
+    top_k: int = Field(default=5, ge=1, le=20)
 
 class ChatResponse(BaseModel):
 
@@ -203,6 +217,17 @@ class ChatResponse(BaseModel):
     # GLM dogrulama katmani. Kapaliyken None kalir,
     # yani mevcut istemciler etkilenmez.
     verification: dict | None = None
+
+    # Soru-cevap hafizasi: kullanilan benzer ornekler ve ara
+    # cevabin gozden gecirilip gecirilmedigi. Hafiza kapaliyken None.
+    qa: dict | None = None
+
+
+class QAExampleRequest(BaseModel):
+
+    question: str = Field(min_length=8, max_length=2000)
+
+    answer: str = Field(min_length=20, max_length=8000)
 
 # ============================================================
 # CONTEXT LIMITLERI
@@ -215,7 +240,7 @@ class ChatResponse(BaseModel):
 #   top_k = 5  ->  ~17.500 karakter  ->  ~6.000 token
 #   6.000 x 128.256 x 2 byte = ~1.5 GiB sadece logits icin
 #
-# Karakter basina ~2.9 token (Turkce) varsayimiyla
+# Token basina ~2.9 karakter (Turkce) varsayimiyla
 # 9.000 karakter ~ 3.100 token; sistem promptu ve soru ile
 # birlikte Kaggle tarafindaki 4.000 token limitinin altinda.
 
@@ -267,9 +292,11 @@ def select_context_parents(parents):
         kalan = MAX_CONTEXT_CHARS - used_chars
 
         if kalan <= 200:
-            print(
-                f"Context limiti doldu, {len(parents) - index + 1} "
-                "parent atlandi."
+            # Fonksiyon istek basina 2-3 kez cagriliyor; print
+            # ayni satiri tekrar tekrar basiyordu.
+            logger.debug(
+                "Context limiti doldu, %s parent atlandi.",
+                len(parents) - index + 1,
             )
             break
 
@@ -302,6 +329,25 @@ def context_parent_ids(parents):
         parent.get("chunk_id")
         for parent, _ in select_context_parents(parents)
         if parent.get("chunk_id")
+    ]
+
+
+def judge_sources(sources, parents):
+    """Verifier'a verilecek kaynaklar: SADECE context'e girenler.
+
+    build_sources() retrieve'in dondurdugu TUM child'lari
+    listeliyor; ama context'e en fazla MAX_PARENTS parent ve
+    MAX_CONTEXT_CHARS butcesi giriyor. Judge'a context'te hic
+    gormedigi kaynaklar listelenince haksiz unsupported_claims /
+    NEED_REVISION / FAIL uretebiliyordu. Arayuze giden liste
+    degismiyor; bu filtre sadece dogrulama icin.
+    """
+
+    gecerli = set(context_parent_ids(parents))
+
+    return [
+        source for source in sources
+        if source.get("parent_id") in gecerli
     ]
 
 
@@ -528,6 +574,15 @@ def public_verification(verification):
         "verdict": verification.get("verdict"),
         "grounded": verification.get("grounded"),
         "confidence": verification.get("confidence"),
+        # Arayuz "Duzeltildi" rozetini revizyonun sonucuna gore
+        # secebilsin diye; eskiden bu bilgi sadece DEBUG_RAG ile
+        # cikiyordu.
+        "revised": bool(verification.get("revised")),
+        "previous_verdict": verification.get("previous_verdict"),
+        # Revizyon istendi ama T1 uretemedi (ornegin context
+        # siniri). Eskiden sadece loga yaziliyordu; kullanici
+        # NEED_REVISION rozetli ama DUZELTILMEMIS cevabi goruyordu.
+        "revision_failed": bool(verification.get("revision_error")),
     }
 
 
@@ -609,6 +664,8 @@ def verify_and_finalize(
 
         logger.error("[T1] revision bos dondu")
 
+        verification["revision_error"] = "empty_revision"
+
         return draft_answer, verification, 0
 
     logger.info("[T1] revision generated")
@@ -648,6 +705,137 @@ def verify_and_finalize(
 
     # Revizyon hala sorunlu olsa bile bir tur daha yapmiyoruz
     return revised_answer, final_verification, 1
+
+
+# ============================================================
+# ARA CEVAP -> BENZER ORNEKLER -> SON CEVAP
+# ============================================================
+# Akis:
+#     T1 ara cevap (kullaniciya akar)
+#       -> QA hafizasinda benzer sorular (QA_MIN_SIMILARITY)
+#       -> esigi gecen ornek varsa T1 son cevap (ikinci tur)
+#          yoksa ara cevap = son cevap (ek gecikme yok)
+#       -> GLM dogrulama (son cevap uzerinde)
+#       -> PASS + yeterli guven -> hafizaya eklenir
+#
+# Ornekler YONTEM/BICIM rehberi; olgular yalnizca CONTEXT'ten.
+
+
+def find_examples(query):
+    """Benzer ornekleri doner; hata/kapali -> []."""
+
+    examples = qa_memory.find_similar(query)
+
+    logger.info(
+        "[QA] benzer ornek=%s%s",
+        len(examples),
+        (
+            " en_yakin=%.3f" % examples[0]["similarity"]
+            if examples else ""
+        ),
+    )
+
+    return examples
+
+
+def refine_answer(query, context, draft_answer, examples):
+    """Ara cevabi benzer orneklerle gozden gecirtir.
+
+    Doner: (son_cevap, bilgi)
+    T1 hata verirse ara cevap aynen doner - akis cokmez.
+    """
+
+    info = {
+        "refined": False,
+        "examples": [],
+    }
+
+    if not examples or not (draft_answer or "").strip():
+        return draft_answer, info
+
+    messages, used = qa_memory.build_refine_messages(
+        query,
+        context,
+        draft_answer,
+        examples,
+        system_prompt=SYSTEM_PROMPT,
+    )
+
+    info["examples"] = qa_memory.public_examples(used)
+
+    try:
+
+        result = chat_with_t1(messages=messages, temperature=0.2)
+
+        refined = (result.get("content") or "").strip()
+
+    except T1Error as exc:
+
+        logger.error("[QA] son cevap uretilemedi: %s", exc)
+
+        info["refine_error"] = str(exc)[:200]
+
+        return draft_answer, info
+
+    if not refined:
+
+        info["refine_error"] = "empty"
+
+        return draft_answer, info
+
+    logger.info("[QA] son cevap %s ornekle uretildi", len(used))
+
+    info["refined"] = True
+
+    if DEBUG_RAG:
+        info["draft_answer"] = draft_answer
+
+    return refined, info
+
+
+def remember_answer(query, answer, verification, sources):
+    """PASS alan cevabi hafizaya ekler. Doner: eklendi mi."""
+
+    if not qa_memory.should_store(answer, verification):
+        return False
+
+    documents = sorted({
+        s.get("document") for s in sources or [] if s.get("document")
+    })
+
+    ok, detail = qa_memory.add_example(
+        query,
+        answer,
+        source=qa_memory.SOURCE_VERIFIED,
+        documents=documents,
+        verdict=verification.get("verdict"),
+        confidence=verification.get("confidence"),
+    )
+
+    if ok:
+        logger.info("[QA] cevap hafizaya eklendi (%s)", detail)
+
+    return ok
+
+
+def public_qa(info, stored=False):
+
+    if not qa_memory.QA_ENABLED:
+        return None
+
+    out = {
+        "refined": bool(info.get("refined")),
+        "examples": info.get("examples") or [],
+        "stored": bool(stored),
+    }
+
+    if info.get("refine_error"):
+        out["refine_failed"] = True
+
+    if DEBUG_RAG and info.get("draft_answer"):
+        out["draft_answer"] = info["draft_answer"]
+
+    return out
 
 
 # ============================================================
@@ -696,20 +884,35 @@ def chat(
     draft_answer = t1_result["content"]
 
     # --------------------------------------------------------
+    # Benzer orneklerle son cevap (yoksa ara cevap aynen kalir)
+    # --------------------------------------------------------
+
+    answer, qa_info = refine_answer(
+        query, context, draft_answer, find_examples(query)
+    )
+
+    # --------------------------------------------------------
     # GLM dogrulama katmani
     # --------------------------------------------------------
+
+    dogrulama_kaynaklari = judge_sources(sources, parents)
 
     final_answer, verification, revisions = verify_and_finalize(
         query,
         context,
-        sources,
-        draft_answer,
+        dogrulama_kaynaklari,
+        answer,
+    )
+
+    stored = remember_answer(
+        query, final_answer, verification, dogrulama_kaynaklari
     )
 
     return ChatResponse(
         answer=final_answer,
         sources=sources,
         verification=public_verification(verification),
+        qa=public_qa(qa_info, stored),
     )
 
 
@@ -807,6 +1010,58 @@ def chat_event_stream(query, top_k):
 
         draft_answer = clean_response("".join(buffer))
 
+        # ----------------------------------------------------
+        # Ara cevap -> benzer ornekler -> son cevap
+        # ----------------------------------------------------
+        # Ara cevap ekranda kalir; esigi gecen ornek varsa T1
+        # ikinci turu yazar ve "replace" olayi ile yerine gecer.
+
+        answer = draft_answer
+        qa_info = {"refined": False, "examples": []}
+
+        examples = find_examples(query) if draft_answer else []
+
+        if examples:
+
+            yield _sse({
+                "type": "examples",
+                "examples": qa_memory.public_examples(
+                    examples[:qa_memory.QA_MAX_EXAMPLES]
+                ),
+            })
+
+            yield _sse({
+                "type": "status",
+                "message": (
+                    f"Ara cevap {min(len(examples), qa_memory.QA_MAX_EXAMPLES)} "
+                    "benzer örnekle gözden geçiriliyor..."
+                ),
+            })
+
+            answer, qa_info = refine_answer(
+                query, context, draft_answer, examples
+            )
+
+            if qa_info.get("refined") and answer.strip() != draft_answer.strip():
+
+                yield _sse({
+                    "type": "replace",
+                    "content": answer,
+                    "reason": "refine",
+                })
+
+            elif qa_info.get("refine_error"):
+
+                yield _sse({
+                    "type": "status",
+                    "message": (
+                        "Örneklerle gözden geçirme başarısız; "
+                        "ara cevap kullanılıyor."
+                    ),
+                })
+
+        stored = False
+
         if verifier.VERIFIER_ENABLED and glm_client.is_enabled():
 
             yield _sse({
@@ -814,11 +1069,13 @@ def chat_event_stream(query, top_k):
                 "message": "Cevap kaynaklara karşı doğrulanıyor..."
             })
 
+            dogrulama_kaynaklari = judge_sources(sources, parents)
+
             final_answer, verification, revisions = verify_and_finalize(
                 query,
                 context,
-                sources,
-                draft_answer,
+                dogrulama_kaynaklari,
+                answer,
             )
 
             yield _sse({
@@ -826,8 +1083,13 @@ def chat_event_stream(query, top_k):
                 "verification": public_verification(verification),
             })
 
+            stored = remember_answer(
+                query, final_answer, verification, dogrulama_kaynaklari
+            )
+
             # Cevap degistiyse arayuzdeki metni degistir
-            if final_answer.strip() != draft_answer.strip():
+            # (karsilastirma EKRANDAKI metinle: ara ya da son cevap)
+            if final_answer.strip() != answer.strip():
 
                 yield _sse({
                     "type": "replace",
@@ -838,6 +1100,11 @@ def chat_event_stream(query, top_k):
                         else "insufficient_context"
                     ),
                 })
+
+        qa_public = public_qa(qa_info, stored)
+
+        if qa_public:
+            yield _sse({"type": "qa", "qa": qa_public})
 
         yield "data: [DONE]\n\n"
 
@@ -932,6 +1199,33 @@ def upload_document(
 
 
     # ========================================================
+    # AYNI BELGE ZATEN VAR MI
+    # ========================================================
+    # Her yukleme yeni document_id uretiyor; ayni PDF iki kez
+    # yuklenince retrieval ayni metnin iki kopyasini donduruyor
+    # ve MAX_PARENTS butcesini bosa harciyordu.
+
+    try:
+        existing = [
+            d for d in get_documents()
+            if d.get("name") == file.filename
+        ]
+    except Exception as e:  # noqa: BLE001
+        print("Duplicate check error:", repr(e))
+        existing = []
+
+    if existing:
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"'{file.filename}' zaten yüklü. Yeniden yüklemek "
+                "için önce Belgeler sayfasından silin."
+            )
+        )
+
+
+    # ========================================================
     # SAVE FILE
     # ========================================================
 
@@ -949,20 +1243,36 @@ def upload_document(
 
     try:
 
+        file_size = 0
+
         with open(
             file_path,
             "wb"
         ) as buffer:
 
-            shutil.copyfileobj(
-                file.file,
-                buffer
-            )
+            # Parca parca kopyala; sinir asilinca dur.
+            # shutil.copyfileobj sinir bilmiyor.
+            while True:
 
+                chunk = file.file.read(1024 * 1024)
 
-        file_size = (
-            file_path.stat().st_size
-        )
+                if not chunk:
+                    break
+
+                file_size += len(chunk)
+
+                if file_size > MAX_UPLOAD_BYTES:
+
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            "Dosya çok büyük. Üst sınır "
+                            f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB "
+                            "(MAX_UPLOAD_MB)."
+                        )
+                    )
+
+                buffer.write(chunk)
 
 
         # ====================================================
@@ -990,6 +1300,21 @@ def upload_document(
             **result
         }
 
+
+    except HTTPException:
+
+        # 413 gibi bilincli hatalar 500'e donusmesin
+        raise
+
+    except DuplicateDocumentError as exc:
+
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Bu dosyanın içeriği zaten "
+                f"'{exc.existing.get('name')}' adıyla yüklü."
+            )
+        )
 
     except Exception as e:
 
@@ -1110,6 +1435,42 @@ def stats():
 
 
 # ============================================================
+# SORU-CEVAP HAFIZASI
+# ============================================================
+
+@app.get("/api/v1/qa/stats")
+def qa_stats():
+    """Hafizadaki ornek sayisi (kaynaga gore)."""
+
+    return qa_memory.stats()
+
+
+@app.post("/api/v1/qa")
+def qa_add(request: QAExampleRequest):
+    """Arayuzden onaylanan bir soru-cevabi hafizaya ekler.
+
+    Ornekler yalnizca yontem/bicim rehberi oldugu icin (olgular
+    her zaman CONTEXT'ten gelir) elle eklenen kayit bilgi
+    kaynagi olarak kullanilmaz.
+    """
+
+    ok, detail = qa_memory.add_example(
+        request.question,
+        request.answer,
+        source=qa_memory.SOURCE_MANUAL,
+        refresh=True,
+    )
+
+    if not ok:
+        raise HTTPException(
+            status_code=500 if detail != "too_short" else 400,
+            detail="Örnek eklenemedi.",
+        )
+
+    return {"status": "success", "qa_id": detail}
+
+
+# ============================================================
 # DELETE DOCUMENT
 # ============================================================
 
@@ -1191,4 +1552,4 @@ else:
     print(
         "UYARI: frontend/ klasoru bulunamadi:",
         FRONTEND_DIR
-    )
+    )

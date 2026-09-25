@@ -62,6 +62,28 @@ GLM_MAX_ANSWER_CHARS = int(
 )
 
 
+# T1 revizyon isteginin toplam karakter butcesi.
+#
+# Kaggle'daki T1 sunucusu MAX_INPUT_TOKENS=4000'den uzun
+# istekleri REDDEDIYOR. Revizyon istegi ilk istegin ustune
+# taslak cevabi ve dogrulama raporunu da ekledigi icin, context
+# doluyken ~13.200 karakter (~4.570 token) tutuyordu: revizyon
+# tam gerektigi anda hata veriyor ve main.py duzeltilmemis
+# taslagi sessizce donduruyordu.
+#
+# 10.500 karakter ~3.600 token (Turkce ~2.9 karakter/token);
+# ilk istegin dolu context'teki boyutuyla (~10.000) ayni sinif.
+# Butce once context'ten kesilir; taslak ve rapor korunur.
+REVISION_MAX_PROMPT_CHARS = int(
+    os.getenv("REVISION_MAX_PROMPT_CHARS", "10500")
+)
+
+# Revizyona konacak onceki cevabin ust siniri
+REVISION_MAX_ANSWER_CHARS = int(
+    os.getenv("REVISION_MAX_ANSWER_CHARS", "3000")
+)
+
+
 # Bu esigin altindaki PASS'lar da NEED_REVISION sayilir
 MIN_PASS_CONFIDENCE = float(
     os.getenv("MIN_PASS_CONFIDENCE", "0.5")
@@ -140,6 +162,46 @@ Döndüreceğin JSON şeması:
 }"""
 
 
+# Ayni sema, makine okunur hali. glm_client bunu servis
+# destekliyorsa response_format=json_schema (strict) olarak
+# gonderir; o zaman alan eksikligi / yanlis tip imkansizlasir.
+# Desteklemeyen serviste json_object'e, o da yoksa duz metne
+# duser; normalize_verification() her durumda calisir.
+#
+# strict modda her alan "required" olmali ve
+# additionalProperties=false sart (OpenAI/OpenRouter kurali).
+VERIFICATION_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {
+            "type": "string",
+            "enum": [VERDICT_PASS, VERDICT_FAIL, VERDICT_REVISE],
+        },
+        "grounded": {"type": "boolean"},
+        "relevant": {"type": "boolean"},
+        "hallucination": {"type": "boolean"},
+        "contradiction": {"type": "boolean"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "unsupported_claims": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "supported_claims": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "reason": {"type": "string"},
+        "corrected_answer": {"type": ["string", "null"]},
+    },
+    "required": [
+        "verdict", "grounded", "relevant", "hallucination",
+        "contradiction", "confidence", "unsupported_claims",
+        "supported_claims", "reason", "corrected_answer",
+    ],
+    "additionalProperties": False,
+}
+
+
 # Option B: GLM sadece judge. corrected_answer'i sadece
 # FAIL durumunda (belge yetersizligi mesaji) bekliyoruz.
 JUDGE_ONLY_NOTE = """
@@ -163,7 +225,17 @@ def _truncate(text, limit):
     if len(text) <= limit:
         return text
 
-    return text[:limit].rsplit(" ", 1)[0] + " [...kesildi]"
+    kirpik = text[:limit]
+
+    # Kelime sinirindan kes; ama sinira yakin bosluk yoksa
+    # (tablo, bosluksuz OCR) rsplit metni neredeyse sifira
+    # indirir - o zaman sert kes. main.py ile ayni kural.
+    sinirdan = kirpik.rsplit(" ", 1)[0]
+
+    if len(sinirdan) >= 0.8 * len(kirpik):
+        kirpik = sinirdan
+
+    return kirpik + " [...kesildi]"
 
 
 def format_sources(sources):
@@ -369,6 +441,27 @@ def normalize_verification(raw, status="ok"):
     return result
 
 
+def has_verdict_signal(raw):
+    """GLM ciktisinda karar verilebilecek bir alan var mi.
+
+    Gecerli bir verdict ya da grounded/relevant bayraklarindan
+    en az biri olmali; aksi halde cikarim yapmak tahmindir.
+    """
+
+    if not isinstance(raw, dict):
+        return False
+
+    verdict = str(raw.get("verdict", "")).strip().upper()
+
+    if verdict in VALID_VERDICTS:
+        return True
+
+    return any(
+        raw.get(key) is not None
+        for key in ("grounded", "relevant")
+    )
+
+
 def unavailable_result(reason="unavailable", error=None):
     """GLM yokken donen kontrollu sonuc.
 
@@ -423,7 +516,8 @@ def verify_answer(query, context, draft_answer, sources):
     ok, parsed, error = glm_client.chat_json(
         build_verification_messages(
             query, context, draft_answer, sources
-        )
+        ),
+        schema=VERIFICATION_JSON_SCHEMA,
     )
 
     elapsed = round(time.time() - started, 2)
@@ -444,6 +538,24 @@ def verify_answer(query, context, draft_answer, sources):
         )
 
         result = unavailable_result(status, error=error)
+        result["latency_seconds"] = elapsed
+
+        return result
+
+    # Gecerli JSON ama karar icermiyor ({} ya da {"ok": true}).
+    # normalize_verification bunu grounded=relevant=False sayip
+    # FAIL cikariyordu ve dogru olabilecek T1 cevabi "belgelerde
+    # bilgi yok" mesajiyla SILINIYORDU - log bile dusmeden.
+    # Karar sinyali yoksa dogrulama yapilmamis say.
+    if not has_verdict_signal(parsed):
+
+        logger.error(
+            "[GLM] cevapta verdict/grounded/relevant yok, "
+            "dogrulama yok sayildi: %s",
+            str(parsed)[:200],
+        )
+
+        result = unavailable_result("invalid_json", error="no_verdict")
         result["latency_seconds"] = elapsed
 
         return result
@@ -555,12 +667,12 @@ def build_revision_messages(
         else "(belirtilmedi)"
     )
 
-    revision_prompt = f"""Az önce verdiğin cevap bir doğrulama modeli
+    template = """Az önce verdiğin cevap bir doğrulama modeli
 tarafından incelendi ve düzeltilmesi gerektiği belirlendi.
 
 ================ CONTEXT ================
 
-{_truncate(context, GLM_MAX_CONTEXT_CHARS)}
+{context}
 
 ================ SORU ================
 
@@ -568,12 +680,12 @@ tarafından incelendi ve düzeltilmesi gerektiği belirlendi.
 
 ================ ÖNCEKİ CEVABIN ================
 
-{_truncate(draft_answer, GLM_MAX_ANSWER_CHARS)}
+{draft}
 
 ================ DOĞRULAMA RAPORU ================
 
 Tespit edilen sorunlar:
-{chr(10).join(problems)}
+{problems}
 
 Belgelerde karşılığı bulunmayan iddialar:
 {unsupported_block}
@@ -591,6 +703,37 @@ Kurallar:
 3. Context bir noktayı cevaplamaya yetmiyorsa bunu açıkça yaz.
 4. Türkçe, doğrudan ve açık yaz.
 5. Sadece düzeltilmiş cevabı ver; açıklama, başlık veya not ekleme."""
+
+    # Rapor alanlari da sinirsiz buyumesin
+    unsupported_block = _truncate(unsupported_block, 1500)
+    reason = _truncate(reason, 800)
+
+    draft = _truncate(draft_answer, REVISION_MAX_ANSWER_CHARS)
+
+    def _render(context_text):
+        return template.format(
+            context=context_text,
+            query=query,
+            draft=draft,
+            problems=chr(10).join(problems),
+            unsupported_block=unsupported_block,
+            reason=reason,
+        )
+
+    # Context disindaki her seyin boyutu -> context'e kalan butce.
+    # _truncate'in ekledigi " [...kesildi]" isareti de butceden.
+    sabit = (
+        len(_render(""))
+        + len(system_prompt or "")
+        + len(" [...kesildi]")
+    )
+
+    context_butce = max(
+        1500,
+        min(GLM_MAX_CONTEXT_CHARS, REVISION_MAX_PROMPT_CHARS - sabit),
+    )
+
+    revision_prompt = _render(_truncate(context, context_butce))
 
     messages = []
 

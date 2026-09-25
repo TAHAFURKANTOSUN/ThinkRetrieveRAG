@@ -43,8 +43,8 @@ tarayıcı → :8080 FastAPI ──→ :9200 OpenSearch      (lokal)
 ```bash
 cd ~/rag-system
 python3 -m venv .venv
-source .venv/bin/activate
-
+source .venv/bin/activate #linux
+.\.venv\Scripts\Activate.ps1 #windows
 # torch varsayılan olarak CPU sürümü gelir. GPU için ÖNCE bunu kur:
 pip install torch --index-url https://download.pytorch.org/whl/cu124
 

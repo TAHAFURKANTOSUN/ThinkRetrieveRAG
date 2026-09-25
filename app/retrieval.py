@@ -157,6 +157,11 @@ if RERANK_CANDIDATES < _havuz_toplam:
 # benchmark araclari asama sureleri icin buradan okuyor.
 # Thread-safe degil - tek istekli olcum icin tasarlandi.
 #
+# O6: Ayni bilgi artik retrieve() donusunde "timings" anahtari
+# altinda da geliyor. Paralel calisan her sey (bench --workers,
+# eszamanli API istekleri) ONU kullanmali; last_timings geriye
+# donuk uyumluluk icin duruyor.
+#
 # Sureler disinda BOZULMA BAYRAKLARI da tasiniyor (C1):
 #     rerank_ok  True/False/None   False -> sira rerank edilmemis
 #     bm25_ok    True/False/None   False -> vector-only calisti
@@ -186,6 +191,47 @@ SOURCE_FIELDS = [
 # sayi eslestirmede zayif; bu kaliplari yakalayip BM25
 # tarafinda boost uyguluyoruz.
 
+# Kanun kisaltmalari - BILINEN LISTE.
+#
+# Eski desen ([A-ZÇĞİÖŞÜ]{2,5})\s*(\d+) her buyuk harf + sayi
+# ciftini yakaliyordu:
+#     "TBMM 2023 yilinda"  -> ['TBMM', '2023']
+#     "KDV 20 orani"       -> ['KDV', '20']
+#     "AB 2 ulke"          -> ['AB', '2']
+# ve "20" gibi her belgede gecen bir sayiya ARTICLE_BOOST=3.0
+# uygulayip sorgunun asil konusunu bastiriyordu.
+#
+# Listeye ekleme yaparken hem buyuk harf hem Turkce I/i
+# varyantini dusun; eslesme buyuk/kucuk harf duyarsiz.
+LAW_ABBREVIATIONS = (
+    "TCK",     # Turk Ceza Kanunu
+    "TMK",     # Turk Medeni Kanunu
+    "TBK",     # Turk Borclar Kanunu
+    "TTK",     # Turk Ticaret Kanunu
+    "HMK",     # Hukuk Muhakemeleri Kanunu
+    "HUMK",    # (eski) Hukuk Usulu Muhakemeleri Kanunu
+    "CMK",     # Ceza Muhakemesi Kanunu
+    "İİK",     # Icra ve Iflas Kanunu
+    "IIK",
+    "İYUK",    # Idari Yargilama Usulu Kanunu
+    "IYUK",
+    "TKHK",    # Tuketicinin Korunmasi Hakkinda Kanun
+    "KVKK",    # Kisisel Verilerin Korunmasi Kanunu
+    "VUK",     # Vergi Usul Kanunu
+    "KMK",     # Kat Mulkiyeti Kanunu
+    "İK",      # Is Kanunu
+    "IK",
+    "AY",      # Anayasa
+    "CGTİHK",  # Ceza ve Guvenlik Tedbirlerinin Infazi
+    "CGTIHK",
+    "SPK",     # Sermaye Piyasasi Kanunu
+    "FSEK",    # Fikir ve Sanat Eserleri Kanunu
+)
+
+_ABBREV_ALT = "|".join(
+    re.escape(a) for a in sorted(LAW_ABBREVIATIONS, key=len, reverse=True)
+)
+
 _ARTICLE_PATTERNS = [
     # "madde 5", "madde 5/2", "md. 12", "m.5"
     re.compile(
@@ -197,9 +243,11 @@ _ARTICLE_PATTERNS = [
         r"\b(\d+)\s*\.\s*madde",
         re.IGNORECASE,
     ),
-    # "TCK 141", "TMK 6", "TBK 27", "HMK 119"
+    # "TCK 141", "TMK 6", "TBK m. 27", "HMK madde 119"
+    # Sadece bilinen kisaltmalar; bkz. LAW_ABBREVIATIONS.
     re.compile(
-        r"\b([A-ZÇĞİÖŞÜ]{2,5})\s*(?:m\.?|madde)?\s*(\d+)",
+        rf"(?<![A-Za-zÇĞİÖŞÜçğıöşü])({_ABBREV_ALT})\s*(?:m\.?|madde)?\s*(\d+)\b",
+        re.IGNORECASE,
     ),
     # "6098 sayili"
     re.compile(
@@ -761,7 +809,11 @@ def retrieve(
             child_hits,
 
         "parents":
-            parents
+            parents,
+
+        # Bu cagriya ait, paylasilmayan kopya (O6)
+        "timings":
+            dict(timings),
 
     }
 

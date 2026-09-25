@@ -289,8 +289,6 @@ function addFiles(newFiles) {
             "application/pdf",
             "text/plain",
 
-            "application/msword",
-
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 
             "text/markdown"
@@ -304,11 +302,12 @@ function addFiles(newFiles) {
                 .toLowerCase();
 
 
+        // Backend (main.py) ile ayni liste. ".doc" kabul edilip
+        // sunucuda reddediliyordu.
         const allowedExtensions = [
             "pdf",
             "txt",
             "md",
-            "doc",
             "docx"
         ];
 
@@ -525,7 +524,10 @@ startUpload.addEventListener(
 
             console.error(error);
 
+            // Sunucu 409 (zaten yuklu) / 413 (cok buyuk) gibi
+            // anlamli bir sebep dondurduyse onu goster.
             showToast(
+                error.message ||
                 "Belge yükleme sırasında hata oluştu."
             );
 
@@ -573,7 +575,18 @@ async function uploadFile(file) {
         const text =
             await response.text();
 
-        throw new Error(text);
+        let detail = text;
+
+        try {
+            detail = JSON.parse(text).detail || text;
+        }
+        catch {
+            // duz metin
+        }
+
+        throw new Error(
+            `${file.name}: ${String(detail).slice(0, 200)}`
+        );
 
     }
 
@@ -1320,15 +1333,40 @@ async function sendChat() {
                         body.appendChild(meta);
                     }
 
+                    // Tunnel koptu ama kismi cevap elde: sil
+                    // degil, isaretle.
+                    if (event.meta && event.meta.truncated) {
+
+                        const note =
+                            document.createElement("div");
+
+                        note.className = "message-status";
+
+                        note.textContent =
+                            "Bağlantı kesildi, cevap eksik olabilir.";
+
+                        body.appendChild(note);
+
+                        if (body.parentElement) {
+                            body.parentElement.classList.add("truncated");
+                        }
+                    }
+
                 }
                 else if (event.type === "verification") {
 
                     renderVerdict(body, event.verification);
 
                 }
+                else if (event.type === "examples") {
+
+                    renderExamples(body, event.examples);
+
+                }
                 else if (event.type === "replace") {
 
-                    // GLM revizyon istedi ya da belge yetersiz
+                    // refine: ara cevap benzer orneklerle gozden
+                    // gecirildi. revision / insufficient: GLM.
                     answer = event.content;
 
                     bubble.textContent = answer;
@@ -1337,7 +1375,16 @@ async function sendChat() {
                         body.parentElement.classList.add("insufficient");
                     }
 
+                    if (event.reason === "refine") {
+                        addNote(body, "Ara cevap benzer örneklerle gözden geçirildi.");
+                    }
+
                     scrollChat();
+
+                }
+                else if (event.type === "qa") {
+
+                    renderQaFooter(body, question, () => answer, event.qa);
 
                 }
                 else if (event.type === "error") {
@@ -1376,8 +1423,26 @@ async function sendChat() {
                 body.parentElement.classList.add("error");
             }
 
-            bubble.textContent =
+            const message =
                 "Hata: " + (error.message || String(error));
+
+            // Kismi cevap varsa ezme; altina hatayi ekle.
+            if (answer) {
+
+                bubble.textContent = answer;
+
+                const note =
+                    document.createElement("div");
+
+                note.className = "message-status";
+                note.textContent = message;
+
+                body.appendChild(note);
+            }
+            else {
+
+                bubble.textContent = message;
+            }
         }
 
     }
@@ -1500,6 +1565,122 @@ const VERDICT_LABELS = {
 };
 
 
+// ============================================================
+// SORU-CEVAP HAFIZASI
+// ============================================================
+
+function addNote(body, text) {
+
+    const note = document.createElement("div");
+
+    note.className = "message-status";
+    note.textContent = text;
+
+    body.appendChild(note);
+}
+
+
+function renderExamples(body, examples) {
+
+    if (!examples || !examples.length) {
+        return;
+    }
+
+    const details = document.createElement("details");
+
+    details.className = "message-status";
+
+    const summary = document.createElement("summary");
+
+    summary.textContent =
+        `Benzer ${examples.length} örnek bulundu`;
+
+    details.appendChild(summary);
+
+    const list = document.createElement("ol");
+
+    for (const example of examples) {
+
+        const item = document.createElement("li");
+
+        const similarity =
+            typeof example.similarity === "number"
+                ? ` (benzerlik ${example.similarity.toFixed(2)})`
+                : "";
+
+        item.textContent = (example.question || "") + similarity;
+
+        list.appendChild(item);
+    }
+
+    details.appendChild(list);
+
+    body.appendChild(details);
+
+    scrollChat();
+}
+
+
+function renderQaFooter(body, question, getAnswer, qa) {
+
+    if (!qa) {
+        return;
+    }
+
+    if (qa.refine_failed) {
+        addNote(body, "Örneklerle gözden geçirme başarısız oldu; ara cevap gösteriliyor.");
+    }
+
+    if (qa.stored) {
+        addNote(body, "Doğrulanan bu cevap örnek hafızasına eklendi.");
+        return;
+    }
+
+    // Elle onay: cevabi ornek hafizasina ekle
+    const button = document.createElement("button");
+
+    button.type = "button";
+    button.className = "message-status";
+    button.textContent = "👍 Bu cevabı örneklere ekle";
+    button.title =
+        "Benzer sorularda yöntem/biçim örneği olarak kullanılır; bilgi kaynağı sayılmaz.";
+
+    button.addEventListener("click", async () => {
+
+        button.disabled = true;
+
+        try {
+
+            const response = await fetch(`${API_BASE}/api/v1/qa`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    question: question,
+                    answer: getAnswer()
+                })
+            });
+
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+
+            button.textContent = "✓ Örneklere eklendi";
+        }
+        catch (error) {
+
+            console.error(error);
+
+            button.disabled = false;
+            button.textContent = "Eklenemedi, tekrar dene";
+        }
+    });
+
+    body.appendChild(button);
+
+    scrollChat();
+}
+
+
 function renderVerdict(body, verification) {
 
     // "doğrulanıyor..." satirini kaldir
@@ -1553,11 +1734,39 @@ function renderVerdict(body, verification) {
         return;
     }
 
-    const info =
+    let info =
         VERDICT_LABELS[verification.verdict];
 
     if (!info) {
         return;
+    }
+
+    // Revizyon yapildiysa etiket revizyonun SONUCUNU soylemeli.
+    // Eskiden final verdict hala NEED_REVISION iken "Duzeltildi"
+    // yaziyordu; aslinda "duzeltildi ama hala kismen desteksiz".
+    if (verification.revised) {
+
+        if (verification.verdict === "PASS") {
+            info = {
+                text: "Düzeltildi ve doğrulandı",
+                className: "verdict-pass"
+            };
+        }
+        else if (verification.verdict === "NEED_REVISION") {
+            info = {
+                text: "Düzeltildi, hâlâ kısmen desteksiz",
+                className: "verdict-revision"
+            };
+        }
+    }
+    else if (verification.verdict === "NEED_REVISION") {
+
+        // Revizyon yapilmadi (MAX_REVISIONS=0 ya da T1 hatasi):
+        // gosterilen cevap taslagin kendisi.
+        info = {
+            text: "Kısmen doğrulandı",
+            className: "verdict-revision"
+        };
     }
 
     badge.className = `verdict ${info.className}`;

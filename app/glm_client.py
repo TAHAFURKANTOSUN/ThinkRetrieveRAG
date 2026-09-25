@@ -118,13 +118,50 @@ GLM_MAX_TOKENS_CEILING = int(
 )
 
 
-# Servis response_format destekliyorsa acik birak.
-# Desteklemiyorsa (400 doner) otomatik olarak kapatilip
-# tekrar denenir; ayrica metinden JSON cikarma fallback'i var.
+# ============================================================
+# RESPONSE FORMAT - modele gore
+# ============================================================
+# Servisler uc seviyeden birini destekliyor:
+#
+#   json_schema  {"type":"json_schema", ...}  OpenAI, OpenRouter'daki
+#                cogu model (structured_outputs), vLLM >= 0.6.
+#                Sema zorunlu; alan eksik/yanlis tip CIKAMAZ.
+#   json_object  {"type":"json_object"}       GLM/Z.AI, Groq, Gemini,
+#                eski vLLM. Sadece "gecerli JSON" garantisi.
+#   none         response_format gonderilmez; JSON metinden
+#                ayiklanir (extract_json).
+#
+# GLM_RESPONSE_FORMAT:
+#   auto         (varsayilan) json_schema'dan basla, servis 400/422
+#                verirse bir alt seviyeye in ve o seviyeyi hatirla.
+#   json_schema | json_object | none
+#                sabitle; geri dusum YOK, hata oldugu gibi doner
+#                (bir gateway'i teshis ederken bunu istersin).
+#
+# Geriye uyum: GLM_JSON_MODE=false -> none.
+
 GLM_JSON_MODE = os.getenv(
     "GLM_JSON_MODE",
     "true"
 ).lower() in ("1", "true", "yes")
+
+FORMAT_LADDER = ("json_schema", "json_object", "none")
+
+GLM_RESPONSE_FORMAT = os.getenv(
+    "GLM_RESPONSE_FORMAT", "auto"
+).strip().lower()
+
+if not GLM_JSON_MODE and GLM_RESPONSE_FORMAT == "auto":
+    GLM_RESPONSE_FORMAT = "none"
+
+if GLM_RESPONSE_FORMAT not in FORMAT_LADDER + ("auto",):
+    logger.warning(
+        "[GLM] GLM_RESPONSE_FORMAT=%r gecersiz, auto kullaniliyor",
+        GLM_RESPONSE_FORMAT,
+    )
+    GLM_RESPONSE_FORMAT = "auto"
+
+FORMAT_PINNED = GLM_RESPONSE_FORMAT != "auto"
 
 
 # Gecici hatalar
@@ -142,8 +179,44 @@ _session.headers.update({
 })
 
 
-# response_format desteklenmiyorsa runtime'da kapatilir
-_json_mode_supported = GLM_JSON_MODE
+# Su an kullanilan seviye. auto modda 400/422 geldikce asagi iner.
+_format_level = (
+    "json_schema" if GLM_RESPONSE_FORMAT == "auto"
+    else GLM_RESPONSE_FORMAT
+)
+
+# Geriye uyum: eski kod/testler bu bayragi okuyordu.
+# True  = bir tur response_format gonderiliyor
+# False = none seviyesine dusuldu
+_json_mode_supported = _format_level != "none"
+
+
+def _set_level(level):
+
+    global _format_level, _json_mode_supported
+
+    _format_level = level
+    _json_mode_supported = level != "none"
+
+
+def reset_format():
+    """Seviyeyi .env'deki baslangica dondurur (testler, model degisimi)."""
+
+    _set_level(
+        "json_schema" if GLM_RESPONSE_FORMAT == "auto"
+        else GLM_RESPONSE_FORMAT
+    )
+
+
+def _downgrade(level):
+    """Bir alt seviye; none'in alti yok."""
+
+    index = FORMAT_LADDER.index(level)
+
+    if index + 1 < len(FORMAT_LADDER):
+        return FORMAT_LADDER[index + 1]
+
+    return None
 
 
 # ============================================================
@@ -172,6 +245,8 @@ def config_summary() -> dict:
         "model": GLM_MODEL or None,
         "has_key": bool(GLM_API_KEY),
         "json_mode": _json_mode_supported,
+        "response_format": _format_level,
+        "response_format_setting": GLM_RESPONSE_FORMAT,
         "timeout": list(GLM_TIMEOUT),
         "retries": GLM_RETRIES,
     }
@@ -285,7 +360,29 @@ def _headers():
     return headers
 
 
-def _build_payload(messages, json_mode, max_tokens, temperature):
+def build_response_format(level, schema=None, name="verification"):
+    """Seviyeye gore response_format govdesi; none -> None."""
+
+    if level == "json_schema" and schema:
+        return {
+            "type": "json_schema",
+            "json_schema": {
+                "name": name,
+                "strict": True,
+                "schema": schema,
+            },
+        }
+
+    if level in ("json_schema", "json_object"):
+        # json_schema istendi ama sema yok -> json_object
+        return {"type": "json_object"}
+
+    return None
+
+
+def _build_payload(
+    messages, level, max_tokens, temperature, schema=None
+):
 
     payload = {
         "model": GLM_MODEL,
@@ -299,8 +396,10 @@ def _build_payload(messages, json_mode, max_tokens, temperature):
         "stream": False,
     }
 
-    if json_mode:
-        payload["response_format"] = {"type": "json_object"}
+    response_format = build_response_format(level, schema)
+
+    if response_format:
+        payload["response_format"] = response_format
 
     # Gateway'e ozel alanlar (dusunmeyi kapatma vb.)
     payload.update(GLM_EXTRA_BODY)
@@ -313,15 +412,19 @@ def chat(
     max_tokens=None,
     temperature=None,
     json_mode=None,
+    schema=None,
 ):
     """GLM'e tek bir chat completion cagrisi yapar.
+
+    schema   : JSON Schema (dict). Verilirse ve seviye json_schema
+               ise strict structured output istenir.
+    json_mode: geriye uyum. False -> bu cagri icin response_format
+               gonderme; True -> mevcut seviye (none ise json_object).
 
     Doner: (ok: bool, content: str | None, error: str | None)
 
     ASLA exception firlatmaz.
     """
-
-    global _json_mode_supported
 
     if not GLM_ENABLED:
         return False, None, "disabled"
@@ -333,21 +436,22 @@ def chat(
         )
         return False, None, "not_configured"
 
-    use_json = (
-        _json_mode_supported
-        if json_mode is None
-        else json_mode
-    )
+    if json_mode is False:
+        level = "none"
+    elif json_mode is True and _format_level == "none":
+        level = "json_object"
+    else:
+        level = _format_level
 
     url = f"{GLM_API_URL}/chat/completions"
 
     last_error = None
 
-    # ONEMLI: json-mode geri dusumu retry kotasini TUKETMEMELI.
+    # ONEMLI: format geri dusumu retry kotasini TUKETMEMELI.
     # Eski hali `continue` ile dongu adimini harciyordu ve
     # GLM_RETRIES=0 iken geri dusum sonrasi hic istek atilmiyordu.
     attempt = 0
-    json_downgraded = False
+    downgrades = 0
     token_escalated = False
 
     budget = max_tokens or GLM_MAX_TOKENS
@@ -356,9 +460,10 @@ def chat(
 
         payload = _build_payload(
             messages,
-            use_json,
+            level,
             budget,
             temperature,
+            schema=schema,
         )
 
         started = time.time()
@@ -401,22 +506,35 @@ def chat(
 
             # Gateway'ler response_format'i farkli sekillerde
             # reddediyor: kimi 400, kimi 422, kimi mesajda hic
-            # "response_format" gecirmiyor. Bu yuzden JSON mode
-            # acikken gelen HER 400/422'de bir kez geri dusuyoruz.
+            # "response_format" gecirmiyor. Bu yuzden bir format
+            # gonderilmisken gelen HER 400/422'de merdivende bir
+            # basamak asagi iniyoruz (json_schema -> json_object
+            # -> none). Sabitlenmis (pinned) formatta inilmez;
+            # hata oldugu gibi doner ki teshis edilebilsin.
+            alt = _downgrade(level) if level != "none" else None
+
             if (
                 response.status_code in (400, 422)
-                and use_json
-                and not json_downgraded
+                and alt is not None
+                and not FORMAT_PINNED
+                and downgrades < len(FORMAT_LADDER)
             ):
 
                 logger.warning(
-                    "[GLM] response_format desteklenmiyor, "
-                    "JSON mode kapatiliyor"
+                    "[GLM] response_format=%s reddedildi (HTTP %s), "
+                    "%s deneniyor: %s",
+                    level,
+                    response.status_code,
+                    alt,
+                    (response.text or "")[:120],
                 )
 
-                _json_mode_supported = False
-                use_json = False
-                json_downgraded = True
+                level = alt
+                downgrades += 1
+
+                # Kalici: sonraki cagrilar bu seviyeden baslasin
+                if json_mode is None:
+                    _set_level(level)
 
                 continue
 
@@ -545,7 +663,12 @@ def _extract_content(response):
     # content bos
     # --------------------------------------------------------
 
-    reasoning = message.get("reasoning_content") or ""
+    # GLM/vLLM "reasoning_content", OpenRouter "reasoning" diyor.
+    reasoning = (
+        message.get("reasoning_content")
+        or message.get("reasoning")
+        or ""
+    )
 
     usage = data.get("usage") or {}
 
@@ -583,8 +706,12 @@ def chat_json(
     messages,
     max_tokens=None,
     temperature=None,
+    schema=None,
 ):
     """chat() + JSON parse.
+
+    schema verilirse ve servis destekliyorsa strict structured
+    output kullanilir; aksi halde metinden ayiklanir.
 
     Doner: (ok: bool, obj: dict | None, error: str | None)
     """
@@ -593,6 +720,7 @@ def chat_json(
         messages,
         max_tokens=max_tokens,
         temperature=temperature,
+        schema=schema,
     )
 
     if not ok:

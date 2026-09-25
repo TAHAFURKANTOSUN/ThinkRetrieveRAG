@@ -6,9 +6,17 @@
 #   source .venv/bin/activate
 #   pip install -r requirements.txt
 #
-# NOT: torch varsayilan olarak CPU surumu gelir. GPU icin once
-# CUDA build'ini kur, sonra bu dosyayi kur:
-#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+# NOT: torch varsayilan olarak CPU surumu gelir. GPU icin ONCE
+# CUDA build'ini, asagidaki pin ile AYNI surumde kur, SONRA bu
+# dosyayi kur (surum farkli olursa pip CPU surumuyle ezer):
+#
+#   pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cu130
+#
+# cu124 index'i artik guncel degil: en son torch 2.6.0 ve Python
+# <= 3.13 iceriyor; yeni Python'da "from versions: none" verir.
+# Surucun CUDA 13'u desteklemiyorsa (nvidia-smi sag ustteki
+# "CUDA Version" < 13.0) cu126 kullan:
+#   pip install torch==2.13.0 --index-url https://download.pytorch.org/whl/cu126
 
 # --- API ---
 fastapi==0.141.1

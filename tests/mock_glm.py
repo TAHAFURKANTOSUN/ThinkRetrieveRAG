@@ -158,6 +158,21 @@ def no_json_mode(payload: dict):
     return chat_completions(payload)
 
 
+@app.post("/v1-json-object-only/chat/completions")
+def json_object_only(payload: dict):
+    """json_object bilen ama json_schema bilmeyen servis (GLM, Groq)."""
+
+    fmt = payload.get("response_format") or {}
+
+    if fmt.get("type") == "json_schema":
+        return JSONResponse(
+            {"error": {"message": "unsupported response_format type"}},
+            status_code=400,
+        )
+
+    return chat_completions(payload)
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}

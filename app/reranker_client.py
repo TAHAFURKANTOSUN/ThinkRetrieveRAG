@@ -54,15 +54,60 @@ RERANKER_TIMEOUT = float(
 #   False -> geri dusuldu, sira OpenSearch/RRF sirasi
 #   None  -> rerank() bu istekte hic cagrilmadi (bilinmiyor)
 #
-# Thread-safe degil; last_timings ile ayni varsayim.
+# THREAD-LOCAL: uvicorn sync endpoint'leri threadpool'da paralel
+# calistiriyor. Duz bir modul sozlugu iki eszamanli sohbette
+# birbirinin bayragini eziyordu (A'nin rerank'i timeout, B'nin
+# retrieve()'i A'nin False'unu okuyor). Her thread kendi
+# kopyasini goruyor; arayuz (.get / .update / ["ok"]) ayni.
 
-last_status = {"ok": None, "reason": None, "elapsed": None}
+import threading
+
+_DEFAULT = {"ok": None, "reason": None, "elapsed": None}
+
+
+class _ThreadLocalStatus(threading.local):
+
+    def __init__(self):
+        self._d = dict(_DEFAULT)
+
+    def get(self, key, default=None):
+        return self._d.get(key, default)
+
+    def update(self, mapping):
+        self._d.update(mapping)
+
+    def clear(self):
+        self._d = dict(_DEFAULT)
+
+    def __getitem__(self, key):
+        return self._d[key]
+
+    def __setitem__(self, key, value):
+        self._d[key] = value
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+    def keys(self):
+        return self._d.keys()
+
+    def items(self):
+        return self._d.items()
+
+    def __repr__(self):
+        return repr(self._d)
+
+
+last_status = _ThreadLocalStatus()
 
 
 def reset_status():
     """Her retrieve() basinda cagrilir; bayat deger okunmasin."""
 
-    last_status.update({"ok": None, "reason": None, "elapsed": None})
+    last_status.clear()
 
 
 _session = requests.Session()

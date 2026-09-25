@@ -168,6 +168,70 @@ def persentil(degerler, p):
 # CALISTIRMA
 # ============================================================
 
+# ============================================================
+# ON KONTROL: beklenen chunk'lar index'te var mi
+# ============================================================
+# Belge yeniden yuklenince (ya da index --force ile yeniden
+# kurulunca) eski chunk_id'ler yok olur. Bu kontrol yokken kosu
+# yine calisiyor ve %0 recall'u GERCEK sonucmus gibi yaziyordu:
+# benchmark/summary.json'daki son kosu, 48/56 bulan kosuyla
+# ayni yapilandirmada 0/56 cikti.
+
+BENCH_MIN_ALTIN = float(os.getenv("BENCH_MIN_ALTIN", "0.9"))
+
+
+def altin_kontrol(kayitlar):
+
+    beklenen = sorted({
+        k["beklenen_chunk_id"] for k in kayitlar
+        if k.get("beklenen_chunk_id")
+    })
+
+    if not beklenen:
+        return
+
+    from app.opensearch.client import (    # noqa: E402
+        get_client,
+        OPENSEARCH_INDEX,
+    )
+
+    bulunan = set()
+
+    for i in range(0, len(beklenen), 1000):
+
+        parca = beklenen[i:i + 1000]
+
+        cevap = get_client().search(
+            index=OPENSEARCH_INDEX,
+            body={
+                "size": len(parca),
+                "_source": ["chunk_id"],
+                "query": {"terms": {"chunk_id": parca}},
+            },
+        )
+
+        bulunan.update(
+            h["_source"].get("chunk_id")
+            for h in cevap["hits"]["hits"]
+        )
+
+    oran = len(bulunan) / len(beklenen)
+
+    print(
+        f"On kontrol: beklenen {len(beklenen)} chunk'in "
+        f"{len(bulunan)} tanesi index'te (%{oran * 100:.1f})."
+    )
+
+    if oran < BENCH_MIN_ALTIN:
+        raise SystemExit(
+            "DURDURULDU: beklenen chunk'larin cogu index'te yok.\n"
+            "Belge yeniden yuklenmis ya da index yeniden kurulmus\n"
+            "olabilir; bu haliyle olcum %0'a yakin cikar ve yaniltir.\n"
+            "Cozum: python tools/bench_relink.py  (ya da veri setini\n"
+            "yeniden uret). Yine de calistirmak icin: --skip-check"
+        )
+
+
 def main():
 
     parser = argparse.ArgumentParser()
@@ -177,6 +241,8 @@ def main():
     parser.add_argument("--resume", action="store_true",
                         help="results.jsonl'de olanlari atla")
     parser.add_argument("--top-k", type=int, default=None)
+    parser.add_argument("--skip-check", action="store_true",
+                        help="beklenen chunk_id on kontrolunu atla")
     args = parser.parse_args()
 
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -189,6 +255,10 @@ def main():
 
     if not kayitlar:
         raise SystemExit("Calistirilacak soru yok.")
+
+    # ON KONTROL - onceki sonuclar yedege alinmadan ONCE.
+    if not args.skip_check:
+        altin_kontrol(kayitlar)
 
     # ----------------------------------------------------------
     # Resume
@@ -237,6 +307,7 @@ def main():
         build_context,
         build_sources,
         build_user_prompt,
+        judge_sources,
         select_context_parents,
         SYSTEM_PROMPT,
         MAX_PARENTS,
@@ -343,7 +414,11 @@ def main():
             children = sonuc["children"]
             parents = sonuc["parents"]
 
-            zamanlar = dict(retrieval.last_timings)
+            # O6: once cagriya ait kopya; eski retrieve() imzasi
+            # icin last_timings'e dus.
+            zamanlar = dict(
+                sonuc.get("timings") or retrieval.last_timings
+            )
 
             for anahtar in (
                 "embedding", "vector_search", "bm25_search",
@@ -461,7 +536,7 @@ def main():
             if cevap_var:
 
                 context = build_context(parents)
-                sources = build_sources(children)
+                sources = judge_sources(build_sources(children), parents)
 
                 satir["context_karakter"] = len(context)
                 satir["parent_sayisi"] = len(parents)

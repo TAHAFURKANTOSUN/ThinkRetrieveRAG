@@ -434,17 +434,48 @@ title("11. response_format desteklemeyen servis")
 
 saved_url = glm_client.GLM_API_URL
 glm_client.GLM_API_URL = MOCK.replace("/v1", "/v1-no-json-mode")
-glm_client._json_mode_supported = True
+glm_client.reset_format()
+
+check("baslangic seviyesi json_schema",
+      glm_client._format_level == "json_schema", glm_client._format_level)
 
 ok, obj, error = glm_client.chat_json(
-    [{"role": "user", "content": "test"}]
+    [{"role": "user", "content": "test"}],
+    schema=verifier.VERIFICATION_JSON_SCHEMA,
 )
 
 check("otomatik geri dusup basardi", ok is True, error)
 check("json_mode kapatildi", glm_client._json_mode_supported is False)
+check("seviye none'a indi", glm_client._format_level == "none")
+
+# json_object bilen ama json_schema bilmeyen servis:
+# merdiven bir basamak inip orada kalmali
+glm_client.GLM_API_URL = MOCK.replace("/v1", "/v1-json-object-only")
+glm_client.reset_format()
+
+ok, obj, error = glm_client.chat_json(
+    [{"role": "user", "content": "test"}],
+    schema=verifier.VERIFICATION_JSON_SCHEMA,
+)
+
+check("json_schema -> json_object gecisi basardi", ok is True, error)
+check("seviye json_object'te kaldi",
+      glm_client._format_level == "json_object", glm_client._format_level)
+check("json_mode hala acik", glm_client._json_mode_supported is True)
+
+# sema govdesi dogru kuruluyor mu
+rf = glm_client.build_response_format(
+    "json_schema", verifier.VERIFICATION_JSON_SCHEMA
+)
+check("json_schema govdesi", rf["type"] == "json_schema"
+      and rf["json_schema"]["strict"] is True
+      and rf["json_schema"]["schema"]["additionalProperties"] is False)
+check("json_schema semasiz -> json_object",
+      glm_client.build_response_format("json_schema") == {"type": "json_object"})
+check("none -> None", glm_client.build_response_format("none", {}) is None)
 
 glm_client.GLM_API_URL = saved_url
-glm_client._json_mode_supported = True
+glm_client.reset_format()
 
 
 # ============================================================
@@ -459,6 +490,60 @@ result = verifier.verify_answer(
 
 check("verifier_status empty_answer",
       result["verifier_status"] == "empty_answer")
+
+
+title("13. Karar sinyali olmayan JSON cevabi silmemeli")
+
+check("{} -> sinyal yok", not verifier.has_verdict_signal({}))
+check("{ok:true} -> sinyal yok", not verifier.has_verdict_signal({"ok": True}))
+check("gecerli verdict -> sinyal var",
+      verifier.has_verdict_signal({"verdict": "pass"}))
+check("sadece bayrak -> sinyal var",
+      verifier.has_verdict_signal({"verdict": "???", "grounded": False}))
+
+_eski_chat_json = glm_client.chat_json
+glm_client.chat_json = lambda *a, **k: (True, {"ok": True}, None)
+try:
+    bos = verifier.verify_answer(
+        query="soru", context=CONTEXT, draft_answer="cevap", sources=SOURCES
+    )
+finally:
+    glm_client.chat_json = _eski_chat_json
+
+check("sinyalsiz JSON -> invalid_json (FAIL degil)",
+      bos["verifier_status"] == "invalid_json", bos["verifier_status"])
+check("sinyalsiz JSON -> cevap kabul edilir",
+      verifier.decide(bos) == "accept")
+
+
+title("14. Revizyon istegi T1 context sinirina sigmali")
+
+uzun_context = ("Türk Borçlar Kanununa göre sözleşmenin feshi ileriye "
+                "etkili sona erdirmedir. ") * 200          # ~16.000 kar.
+uzun_taslak = "Taslak cevap cümlesi burada. " * 300          # ~8.700 kar.
+
+msgs = verifier.build_revision_messages(
+    "Fesih nedir?",
+    uzun_context,
+    uzun_taslak,
+    {"hallucination": True, "unsupported_claims": ["iddia"] * 50,
+     "reason": "gerekce " * 500},
+    system_prompt="S" * 400,
+)
+toplam = sum(len(m["content"]) for m in msgs)
+
+check(f"revizyon istegi <= REVISION_MAX_PROMPT_CHARS ({toplam})",
+      toplam <= verifier.REVISION_MAX_PROMPT_CHARS)
+check("revizyonda context yine de var",
+      "sözleşmenin feshi" in msgs[-1]["content"])
+check("revizyonda soru korunuyor", "Fesih nedir?" in msgs[-1]["content"])
+
+
+title("15. _truncate bosluksuz metni sifirlamamali")
+
+bosluksuz = "a b " + "X" * 5000
+kesik = verifier._truncate(bosluksuz, 1000)
+check("bosluksuz metin sert kesildi", len(kesik) > 900, len(kesik))
 
 
 # ============================================================

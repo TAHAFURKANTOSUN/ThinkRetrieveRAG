@@ -1,3 +1,4 @@
+import hashlib
 import re
 import uuid
 
@@ -158,18 +159,165 @@ def normalize_heading(line: str):
 # PARAGRAPH SPLIT
 # ============================================================
 
-def split_paragraphs(text):
+def _hard_split(text, max_chars):
+    """Tek satirlik ama cok uzun metni cumle, olmazsa kelime
+    sinirindan max_chars'i asmayan parcalara boler."""
+
+    parcalar = []
+
+    cumleler = re.split(r"(?<=[.!?;:])\s+", text)
+
+    current = ""
+
+    for cumle in cumleler:
+
+        # Tek cumle bile sigmiyorsa kelime sinirindan kes
+        while len(cumle) > max_chars:
+
+            kesim = cumle.rfind(" ", 0, max_chars)
+
+            if kesim < max_chars * 0.5:
+                kesim = max_chars
+
+            parca = cumle[:kesim].strip()
+
+            if current:
+                parcalar.append(current)
+                current = ""
+
+            if parca:
+                parcalar.append(parca)
+
+            cumle = cumle[kesim:].strip()
+
+        aday = f"{current} {cumle}".strip() if current else cumle
+
+        if current and len(aday) > max_chars:
+            parcalar.append(current)
+            current = cumle
+        else:
+            current = aday
+
+    if current.strip():
+        parcalar.append(current.strip())
+
+    return parcalar
+
+
+def _split_long_block(block, max_chars):
+    """max_chars'i asan bir blogu once satir sinirindan, gerekirse
+    cumle/kelime sinirindan boler.
+
+    NEDEN: split_paragraphs sadece BOS SATIRDAN boluyor. PyMuPDF'in
+    get_text("text") ciktisinda satirlar tek "\n" ile ayrildigi
+    icin cogu PDF sayfasi TEK paragraf gibi geliyordu. Sonuc:
+    4.700 karakterlik bir sayfa tek parent + ayni boyutta tek child
+    oluyordu; PARENT_MAX_CHARS / CHILD_MAX_CHARS hic uygulanmiyordu
+    ve reranker (max_length=512 token) chunk'in ~1500 karakterden
+    sonrasini hic gormuyordu.
+    """
+
+    if len(block) <= max_chars:
+        return [block]
+
+    parcalar = []
+
+    current = ""
+
+    for line in block.split("\n"):
+
+        line = line.strip()
+
+        if not line:
+            continue
+
+        if len(line) > max_chars:
+
+            if current:
+                parcalar.append(current)
+                current = ""
+
+            parcalar.extend(_hard_split(line, max_chars))
+
+            continue
+
+        aday = f"{current}\n{line}" if current else line
+
+        if current and len(aday) > max_chars:
+            parcalar.append(current)
+            current = line
+        else:
+            current = aday
+
+    if current.strip():
+        parcalar.append(current.strip())
+
+    return parcalar
+
+
+def split_paragraphs(text, max_chars=None):
+    """Metni bos satirlardan paragraflara ayirir.
+
+    max_chars verilirse bu siniri asan her paragraf ayrica
+    bolunur (bkz. _split_long_block); hicbir metin atilmaz.
+    """
 
     blocks = re.split(
         r"\n\s*\n",
         text
     )
 
-    return [
-        block.strip()
-        for block in blocks
-        if block.strip()
-    ]
+    paragraphs = []
+
+    for block in blocks:
+
+        block = block.strip()
+
+        if not block:
+            continue
+
+        if max_chars:
+            paragraphs.extend(_split_long_block(block, max_chars))
+        else:
+            paragraphs.append(block)
+
+    return paragraphs
+
+
+# ============================================================
+# CHUNK ID
+# ============================================================
+# Eskiden her chunk_id uuid4 ile uretiliyordu. Ayni belge
+# yeniden indekslendiginde tum ID'ler degisiyor ve benchmark
+# veri setindeki beklenen_chunk_id'ler gecersiz kaliyordu
+# (olculen: ayni yapilandirmada Recall@5 48/56 -> 0/56).
+#
+# id_seed verilirse (DocumentService dosyanin sha256'sini
+# veriyor) ID'ler icerik + sira numarasindan turetilir: ayni
+# dosya ayni chunking koduyla her seferinde AYNI ID'leri alir.
+
+def make_id_factory(id_seed=None):
+    """("parent"|"child") -> chunk_id ureten fonksiyon doner."""
+
+    if not id_seed:
+        return lambda kind: f"{kind}_{uuid.uuid4().hex}"
+
+    sayac = {"n": 0}
+
+    def factory(kind):
+
+        sayac["n"] += 1
+
+        digest = hashlib.sha1(
+            f"{id_seed}:{kind}:{sayac['n']}".encode("utf-8")
+        ).hexdigest()
+
+        return f"{kind}_{digest[:32]}"
+
+    return factory
+
+
+_default_id_factory = make_id_factory(None)
 
 
 # ============================================================
@@ -178,10 +326,13 @@ def split_paragraphs(text):
 
 def create_child_chunks(
     text: str,
-    metadata: dict
+    metadata: dict,
+    id_factory=None,
 ):
 
-    paragraphs = split_paragraphs(text)
+    id_factory = id_factory or _default_id_factory
+
+    paragraphs = split_paragraphs(text, CHILD_MAX_CHARS)
 
     children = []
 
@@ -277,7 +428,7 @@ def create_child_chunks(
                 **metadata,
 
                 "chunk_id":
-                    f"child_{uuid.uuid4().hex}",
+                    id_factory("child"),
 
                 "parent_id":
                     metadata["parent_id"],
@@ -305,11 +456,15 @@ def create_parent_chunks(
     document_id: str,
     document_name: str,
     page: int,
-    section: str
+    section: str,
+    id_factory=None,
 ):
 
+    id_factory = id_factory or _default_id_factory
+
     paragraphs = split_paragraphs(
-        page_text
+        page_text,
+        PARENT_MAX_CHARS
     )
 
     parents = []
@@ -330,9 +485,7 @@ def create_parent_chunks(
             len(candidate) > PARENT_MAX_CHARS
         ):
 
-            parent_id = (
-                f"parent_{uuid.uuid4().hex}"
-            )
+            parent_id = id_factory("parent")
 
             parent = {
                 "document_id":
@@ -374,9 +527,7 @@ def create_parent_chunks(
 
     if current.strip():
 
-        parent_id = (
-            f"parent_{uuid.uuid4().hex}"
-        )
+        parent_id = id_factory("parent")
 
         parents.append(
             {
@@ -437,7 +588,8 @@ def create_parent_chunks(
 
         children = create_child_chunks(
             parent["text"],
-            child_metadata
+            child_metadata,
+            id_factory=id_factory,
         )
 
         all_children.extend(
@@ -566,8 +718,13 @@ def split_sections(lines, baslangic_bolumu):
 def aware_chunk_document(
     pages,
     document_id,
-    document_name
+    document_name,
+    id_seed=None,
 ):
+    """id_seed: verilirse chunk_id'ler deterministik olur
+    (bkz. make_id_factory). Verilmezse eski uuid4 davranisi."""
+
+    id_factory = make_id_factory(id_seed)
 
     all_parents = []
 
@@ -615,7 +772,9 @@ def aware_chunk_document(
 
                 page,
 
-                bolum
+                bolum,
+
+                id_factory=id_factory,
             )
 
             all_parents.extend(

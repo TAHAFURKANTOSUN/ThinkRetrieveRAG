@@ -68,12 +68,28 @@ def extract_docx(path: str):
     ]
 
 
+def decode_text(raw: bytes) -> str:
+    """TXT/MD baytlarini metne cevirir.
+
+    Eskiden errors="ignore" ile UTF-8 okunuyordu: Windows-1254
+    ile kaydedilmis Turkce bir dosyada "Sirket iscisi" icindeki
+    s/g/i harfleri SESSIZCE siliniyordu ("irket iisi").
+    Sira: BOM'lu/BOM'suz UTF-8 (katı) -> cp1254 -> latin-1.
+    """
+
+    for encoding in ("utf-8-sig", "cp1254"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+
+    # latin-1 her bayti cozer; buraya pratikte dusulmez
+    return raw.decode("latin-1")
+
+
 def extract_text(path: str):
 
-    text = Path(path).read_text(
-        encoding="utf-8",
-        errors="ignore"
-    )
+    text = decode_text(Path(path).read_bytes())
 
     return [
         {
@@ -105,4 +121,4 @@ def extract_document(path: str):
 
         return extract_docx(path)
 
-    return extract_text(path)
+    return extract_text(path)

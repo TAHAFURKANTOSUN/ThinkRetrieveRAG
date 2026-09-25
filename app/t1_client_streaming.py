@@ -449,37 +449,69 @@ def stream_chat_with_t1(
         if response.status_code != 200:
             raise T1Error(_explain(response))
 
-        for event in _iter_sse(response):
+        interrupted = None
 
-            if "error" in event:
+        try:
+
+            for event in _iter_sse(response):
+
+                if "error" in event:
+                    raise T1Error(
+                        f"T1 inference hatasi: {event['error']}"
+                    )
+
+                choices = event.get("choices") or []
+
+                if not choices:
+                    continue
+
+                piece = (choices[0].get("delta") or {}).get("content") or ""
+
+                if piece:
+
+                    if first_token_at is None:
+                        first_token_at = time.time() - started
+
+                    produced = True
+
+                    yield "delta", piece
+
+                if choices[0].get("finish_reason"):
+                    finish_reason = choices[0]["finish_reason"]
+
+        except (
+            requests.exceptions.ChunkedEncodingError,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.ReadTimeout,
+        ) as exc:
+
+            # Tunnel yarida koptu. chat_with_t1() bu durumda kismi
+            # cevabi donduruyordu; burada ise exception olarak
+            # yukari cikip main.py'de "error" olayina donusuyor ve
+            # arayuz kullanicinin OKUDUGU metni siliyordu.
+            #
+            # Token uretilmisse hata degil, kesik "done" dondur.
+            # Hic token yoksa eski davranis (yeniden deneme yok,
+            # cagiran taraf hatayi gorsun).
+            if not produced:
                 raise T1Error(
-                    f"T1 inference hatasi: {event['error']}"
-                )
+                    f"Tunnel baglantisi koptu: {exc!r}"
+                ) from exc
 
-            choices = event.get("choices") or []
+            interrupted = repr(exc)[:200]
 
-            if not choices:
-                continue
-
-            piece = (choices[0].get("delta") or {}).get("content") or ""
-
-            if piece:
-
-                if first_token_at is None:
-                    first_token_at = time.time() - started
-
-                produced = True
-
-                yield "delta", piece
-
-            if choices[0].get("finish_reason"):
-                finish_reason = choices[0]["finish_reason"]
+            print(
+                "UYARI: stream yarida koptu, kismi cevap "
+                f"korunuyor: {interrupted}"
+            )
 
     if not produced:
         raise T1Error("T1 bos cevap dondu.")
 
-    yield "done", {
-        "finish_reason": finish_reason,
+    meta = {
+        "finish_reason": finish_reason or (
+            "interrupted" if interrupted else None
+        ),
         "first_token_seconds": (
             round(first_token_at, 2)
             if first_token_at is not None
@@ -487,3 +519,9 @@ def stream_chat_with_t1(
         ),
         "total_seconds": round(time.time() - started, 2),
     }
+
+    if interrupted:
+        meta["truncated"] = True
+        meta["interrupted"] = interrupted
+
+    yield "done", meta

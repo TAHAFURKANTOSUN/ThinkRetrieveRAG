@@ -26,9 +26,18 @@ class MursitEmbedding:
             f"Loading embedding model: {MODEL_NAME}"
         )
 
+        token = os.getenv("HF_TOKEN")
+
+        if not token:
+            # Eskiden os.environ["HF_TOKEN"] -> anlamsiz KeyError
+            raise RuntimeError(
+                "HF_TOKEN tanimli degil. .env dosyasina Hugging Face "
+                "token'ini yaz (Mursit-Large gated model)."
+            )
+
         self.model = SentenceTransformer(
             MODEL_NAME,
-            token=os.environ["HF_TOKEN"],
+            token=token,
             device=DEVICE
         )
 
@@ -43,11 +52,13 @@ class MursitEmbedding:
 
     def encode(
         self,
-        texts
+        texts,
+        batch_size: int = 32
     ):
 
         return self.model.encode(
             texts,
+            batch_size=batch_size,
             normalize_embeddings=True,
             convert_to_numpy=True,
             show_progress_bar=False

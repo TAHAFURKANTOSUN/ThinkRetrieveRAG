@@ -323,6 +323,12 @@ index_body = {
                 "type": "long"
             },
 
+            # Yinelenen belge kontrolu (icerik bazli) ve
+            # deterministik chunk_id tohumu
+            "content_sha256": {
+                "type": "keyword"
+            },
+
 
             # ------------------------------------------------
             # VECTOR

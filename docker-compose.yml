@@ -21,9 +21,12 @@ services:
     volumes:
       - opensearch_data:/usr/share/opensearch/data
 
+    # Guvenlik eklentisi kapali oldugu icin SADECE localhost'a
+    # bagla. "9200:9200" tum arayuzlere acar; ayni agdaki herkes
+    # index'i silebilir.
     ports:
-      - "9200:9200"
-      - "9600:9600"
+      - "127.0.0.1:9200:9200"
+      - "127.0.0.1:9600:9600"
 
     networks:
       - rag-network
