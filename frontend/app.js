@@ -177,6 +177,26 @@ function switchPage(page) {
 
     }
 
+
+    if (page === "memory") {
+
+        document
+            .getElementById("memoryPage")
+            .classList.add("active");
+
+        document.getElementById(
+            "pageTitle"
+        ).textContent = "Örnek Hafızası";
+
+        document.getElementById(
+            "pageDescription"
+        ).textContent =
+            "Ara cevabı gözden geçirmek için kullanılan soru-cevap örneklerini yönetin.";
+
+        loadMemory();
+
+    }
+
 }
 
 
@@ -921,6 +941,8 @@ document.addEventListener(
 
         setupChat();
 
+        setupMemory();
+
         await checkHealth();
 
         await loadDocuments();
@@ -1376,7 +1398,9 @@ async function sendChat() {
                     }
 
                     if (event.reason === "refine") {
-                        addNote(body, "Ara cevap benzer örneklerle gözden geçirildi.");
+                        addNote(body, event.step > 1
+                            ? `Cevap ${event.step}. adımda yeni bir örnekle tekrar gözden geçirildi.`
+                            : "Ara cevap benzer örneklerle gözden geçirildi.");
                     }
 
                     scrollChat();
@@ -1632,7 +1656,9 @@ function renderQaFooter(body, question, getAnswer, qa) {
     }
 
     if (qa.stored) {
-        addNote(body, "Doğrulanan bu cevap örnek hafızasına eklendi.");
+        addNote(body, qa.stored_pending
+            ? "Doğrulanan bu cevap örnek hafızasına eklendi; kullanılması için Örnek Hafızası sekmesinden onaylayın."
+            : "Doğrulanan bu cevap örnek hafızasına eklendi.");
         return;
     }
 
@@ -1659,6 +1685,11 @@ function renderQaFooter(body, question, getAnswer, qa) {
                     answer: getAnswer()
                 })
             });
+
+            if (response.status === 409) {
+                button.textContent = "✓ Zaten örneklerde";
+                return;
+            }
 
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}`);
@@ -1708,6 +1739,8 @@ function renderVerdict(body, verification) {
                 "Doğrulama yapılandırılmamış (.env: GLM_API_URL / GLM_MODEL)",
             unavailable:
                 "Doğrulama servisine ulaşılamadı",
+            rate_limited:
+                "Doğrulama atlandı: model hız sınırına takıldı (ücretsiz model yoğun ya da kota doldu)",
             invalid_json:
                 "Doğrulama servisi geçersiz JSON döndürdü",
             truncated:
@@ -1784,4 +1817,679 @@ function renderVerdict(body, verification) {
     body.appendChild(badge);
 
     scrollChat();
+}
+
+
+/* ============================================================
+   ORNEK HAFIZASI (admin)
+   ============================================================ */
+
+const MEM_SOURCE_LABELS = {
+    verified: "Doğrulanmış",
+    manual: "Elle",
+    generated: "Üretilen",
+    benchmark: "Benchmark"
+};
+
+const memState = {
+    page: 1,
+    size: 25,
+    total: 0,
+    items: [],
+    selected: new Set(),
+    editing: null,          // null = yeni kayit, aksi halde qa_id
+    searchTimer: null
+};
+
+
+function memEl(id) {
+    return document.getElementById(id);
+}
+
+
+function memDate(epoch) {
+
+    if (!epoch) {
+        return "-";
+    }
+
+    const date = new Date(Number(epoch) * 1000);
+
+    return date.toLocaleString("tr-TR", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+    });
+}
+
+
+async function memFetch(url, options = {}) {
+
+    const response = await fetch(`${API_BASE}${url}`, {
+        headers: { "Content-Type": "application/json" },
+        ...options
+    });
+
+    let data = null;
+
+    try {
+        data = await response.json();
+    }
+    catch {
+        data = null;
+    }
+
+    if (!response.ok) {
+        const detail = data && data.detail
+            ? (typeof data.detail === "string"
+                ? data.detail
+                : JSON.stringify(data.detail))
+            : `HTTP ${response.status}`;
+        throw new Error(detail);
+    }
+
+    return data;
+}
+
+
+function setupMemory() {
+
+    if (!memEl("memoryPage")) {
+        return;
+    }
+
+    memEl("memRefresh").addEventListener("click", () => loadMemory());
+
+    memEl("memSource").addEventListener("change", () => {
+        memState.page = 1;
+        loadMemoryList();
+    });
+
+    memEl("memStatus").addEventListener("change", () => {
+        memState.page = 1;
+        loadMemoryList();
+    });
+
+    memEl("memApproveSelected").addEventListener("click", approveSelectedExamples);
+
+    memEl("memSort").addEventListener("change", () => {
+        memState.page = 1;
+        loadMemoryList();
+    });
+
+    memEl("memSearch").addEventListener("input", () => {
+        clearTimeout(memState.searchTimer);
+        memState.searchTimer = setTimeout(() => {
+            memState.page = 1;
+            loadMemoryList();
+        }, 350);
+    });
+
+    memEl("memPrev").addEventListener("click", () => {
+        if (memState.page > 1) {
+            memState.page -= 1;
+            loadMemoryList();
+        }
+    });
+
+    memEl("memNext").addEventListener("click", () => {
+        if (memState.page * memState.size < memState.total) {
+            memState.page += 1;
+            loadMemoryList();
+        }
+    });
+
+    memEl("memSelectAll").addEventListener("change", event => {
+        memState.items.forEach(item => {
+            if (event.target.checked) {
+                memState.selected.add(item.qa_id);
+            } else {
+                memState.selected.delete(item.qa_id);
+            }
+        });
+        renderMemoryTable();
+    });
+
+    memEl("memDeleteSelected").addEventListener("click", deleteSelectedExamples);
+
+    memEl("memNewButton").addEventListener("click", () => openMemoryModal(null));
+
+    memEl("memSimilarButton").addEventListener("click", runSimilarityTest);
+
+    memEl("memSimilarInput").addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+            runSimilarityTest();
+        }
+    });
+
+    // Tablo: olay yetkilendirme (inline onclick yok)
+    memEl("memTable").addEventListener("click", event => {
+
+        const target = event.target.closest("[data-action]");
+
+        if (!target) {
+            return;
+        }
+
+        const id = target.dataset.id;
+
+        if (target.dataset.action === "edit") {
+            openMemoryModal(id);
+        }
+        else if (target.dataset.action === "delete") {
+            deleteExample(id);
+        }
+        else if (target.dataset.action === "approve") {
+            approveExamples([id]);
+        }
+        else if (target.dataset.action === "toggle") {
+            const row = memEl(`mem-answer-${target.dataset.index}`);
+            if (row) {
+                row.classList.toggle("hidden");
+            }
+        }
+    });
+
+    memEl("memTable").addEventListener("change", event => {
+
+        if (!event.target.matches("input[data-select]")) {
+            return;
+        }
+
+        const id = event.target.dataset.select;
+
+        if (event.target.checked) {
+            memState.selected.add(id);
+        } else {
+            memState.selected.delete(id);
+        }
+
+        updateMemorySelection();
+    });
+
+    // Benzerlik sonuclarindan duzenlemeye gecis
+    memEl("memSimilarResults").addEventListener("click", event => {
+        const target = event.target.closest("[data-action='edit']");
+        if (target) {
+            openMemoryModal(target.dataset.id);
+        }
+    });
+
+    // Pencere
+    memEl("memModalClose").addEventListener("click", closeMemoryModal);
+    memEl("memModalCancel").addEventListener("click", closeMemoryModal);
+    memEl("memModalSave").addEventListener("click", saveMemoryModal);
+    memEl("memModalDelete").addEventListener("click", async () => {
+        if (memState.editing) {
+            const ok = await deleteExample(memState.editing);
+            if (ok) {
+                closeMemoryModal();
+            }
+        }
+    });
+
+    memEl("memModal").addEventListener("click", event => {
+        if (event.target.id === "memModal") {
+            closeMemoryModal();
+        }
+    });
+
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !memEl("memModal").classList.contains("hidden")) {
+            closeMemoryModal();
+        }
+    });
+}
+
+
+async function loadMemory() {
+    await Promise.all([loadMemoryStats(), loadMemoryList()]);
+}
+
+
+async function loadMemoryStats() {
+
+    try {
+
+        const stats = await memFetch("/api/v1/qa/stats");
+
+        memEl("memTotal").textContent = stats.total ?? 0;
+        memEl("memUsed").textContent = stats.used_examples ?? 0;
+        memEl("memUses").textContent = stats.total_uses ?? 0;
+        memEl("memThreshold").textContent =
+            typeof stats.min_similarity === "number"
+                ? stats.min_similarity.toFixed(2)
+                : "-";
+
+        const box = memEl("memSources");
+
+        box.innerHTML = "";
+
+        const parts = [];
+
+        Object.entries(stats.by_source || {}).forEach(([key, count]) => {
+            parts.push(`<span class="mem-source mem-source-${escapeHtml(key)}">${escapeHtml(MEM_SOURCE_LABELS[key] || key)}: ${count}</span>`);
+        });
+
+        if (stats.enabled === false) {
+            parts.push('<span class="badge badge-error">Hafıza kapalı (QA_ENABLED=false)</span>');
+        }
+
+        if (stats.pending) {
+            parts.push(`<span class="badge badge-processing">Onay bekleyen: ${stats.pending}</span>`);
+        }
+
+        if (stats.stale_vectors) {
+            parts.push(`<span class="badge badge-error" title="Vektörler farklı modla üretilmiş">${stats.stale_vectors} örneğin vektörü güncel değil → python -m app.qa_memory --reembed</span>`);
+        }
+
+        if (stats.query_mode) {
+            parts.push(`<span class="mem-hint">Arama: ${stats.query_mode === "qa" ? "soru + ara cevap (QA–QA)" : "yalnızca soru"} · en fazla ${stats.max_steps} adım</span>`);
+        }
+
+        if (stats.auto_store) {
+            parts.push(`<span class="mem-hint">Otomatik ekleme açık: GLM PASS + güven ≥ ${stats.store_min_confidence}${stats.auto_approve ? "" : " (onay bekler)"}</span>`);
+        }
+
+        if (stats.error) {
+            parts.push(`<span class="badge badge-error">${escapeHtml(stats.error)}</span>`);
+        }
+
+        box.innerHTML = parts.join(" ");
+    }
+    catch (error) {
+        console.error(error);
+        showToast("Hafıza istatistikleri alınamadı: " + error.message);
+    }
+}
+
+
+async function loadMemoryList() {
+
+    const params = new URLSearchParams({
+        q: memEl("memSearch").value.trim(),
+        source: memEl("memSource").value,
+        sort: memEl("memSort").value,
+        status: memEl("memStatus").value,
+        page: String(memState.page),
+        size: String(memState.size)
+    });
+
+    try {
+
+        const data = await memFetch(`/api/v1/qa?${params}`);
+
+        memState.items = data.items || [];
+        memState.total = data.total || 0;
+
+        renderMemoryTable();
+    }
+    catch (error) {
+
+        console.error(error);
+
+        memEl("memTable").innerHTML =
+            `<tr><td colspan="8" class="empty">Liste alınamadı: ${escapeHtml(error.message)}</td></tr>`;
+    }
+}
+
+
+function renderMemoryTable() {
+
+    const tbody = memEl("memTable");
+
+    const start = memState.total ? (memState.page - 1) * memState.size + 1 : 0;
+    const end = Math.min(memState.page * memState.size, memState.total);
+
+    memEl("memPageInfo").textContent =
+        memState.total ? `${start}–${end} / ${memState.total}` : "0 kayıt";
+
+    memEl("memPrev").disabled = memState.page <= 1;
+    memEl("memNext").disabled = memState.page * memState.size >= memState.total;
+
+    if (!memState.items.length) {
+
+        tbody.innerHTML =
+            '<tr><td colspan="8" class="empty">Örnek bulunamadı.</td></tr>';
+
+        updateMemorySelection();
+
+        return;
+    }
+
+    tbody.innerHTML = memState.items.map((item, index) => {
+
+        const checked = memState.selected.has(item.qa_id) ? "checked" : "";
+
+        const confidence =
+            typeof item.confidence === "number"
+                ? item.confidence.toFixed(2)
+                : "-";
+
+        const docs = (item.documents || []).join(", ");
+
+        return `
+            <tr>
+                <td class="mem-check">
+                    <input type="checkbox" data-select="${escapeHtml(item.qa_id)}" ${checked}>
+                </td>
+                <td class="mem-question">
+                    <button class="text-button mem-q" data-action="toggle" data-index="${index}" title="Cevabı göster/gizle">
+                        ${escapeHtml(item.question)}
+                    </button>
+                    ${docs ? `<div class="mem-docs">📄 ${escapeHtml(docs)}</div>` : ""}
+                </td>
+                <td>
+                    <span class="mem-source mem-source-${escapeHtml(item.source || "")}">
+                        ${escapeHtml(MEM_SOURCE_LABELS[item.source] || item.source || "-")}
+                    </span>
+                    ${item.status === "pending" ? '<div><span class="badge badge-processing">onay bekliyor</span></div>' : ""}
+                </td>
+                <td>${confidence}</td>
+                <td><strong>${item.use_count || 0}</strong></td>
+                <td>${memDate(item.last_used_at)}</td>
+                <td>${memDate(item.created_at)}${item.updated_at ? '<div class="mem-docs">düzenlendi</div>' : ""}</td>
+                <td class="mem-actions">
+                    ${item.status === "pending" ? `<button class="text-button" data-action="approve" data-id="${escapeHtml(item.qa_id)}">Onayla</button>` : ""}
+                    <button class="text-button" data-action="edit" data-id="${escapeHtml(item.qa_id)}">Düzenle</button>
+                    <button class="text-button mem-danger-text" data-action="delete" data-id="${escapeHtml(item.qa_id)}">Sil</button>
+                </td>
+            </tr>
+            <tr id="mem-answer-${index}" class="mem-answer-row hidden">
+                <td></td>
+                <td colspan="7"><div class="mem-answer">${escapeHtml(item.answer || "")}</div></td>
+            </tr>
+        `;
+    }).join("");
+
+    updateMemorySelection();
+}
+
+
+function updateMemorySelection() {
+
+    const count = memState.selected.size;
+
+    const button = memEl("memDeleteSelected");
+
+    button.disabled = count === 0;
+    button.textContent = count ? `🗑 Seçilileri Sil (${count})` : "🗑 Seçilileri Sil";
+
+    const approve = memEl("memApproveSelected");
+
+    approve.disabled = count === 0;
+    approve.textContent = count ? `✓ Seçilileri Onayla (${count})` : "✓ Seçilileri Onayla";
+
+    const pageIds = memState.items.map(item => item.qa_id);
+
+    memEl("memSelectAll").checked =
+        pageIds.length > 0 && pageIds.every(id => memState.selected.has(id));
+}
+
+
+async function deleteExample(id) {
+
+    if (!confirm("Bu örneği silmek istediğinize emin misiniz?")) {
+        return false;
+    }
+
+    try {
+
+        await memFetch(`/api/v1/qa/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+        memState.selected.delete(id);
+
+        showToast("Örnek silindi.");
+
+        await loadMemory();
+
+        return true;
+    }
+    catch (error) {
+        showToast("Silinemedi: " + error.message);
+        return false;
+    }
+}
+
+
+async function approveExamples(ids) {
+
+    try {
+
+        const result = await memFetch("/api/v1/qa/approve", {
+            method: "POST",
+            body: JSON.stringify({ ids })
+        });
+
+        showToast(`${result.approved} örnek onaylandı.`);
+
+        await loadMemory();
+    }
+    catch (error) {
+        showToast("Onaylanamadı: " + error.message);
+    }
+}
+
+
+async function approveSelectedExamples() {
+
+    const ids = [...memState.selected];
+
+    if (ids.length) {
+        await approveExamples(ids);
+    }
+}
+
+
+async function deleteSelectedExamples() {
+
+    const ids = [...memState.selected];
+
+    if (!ids.length) {
+        return;
+    }
+
+    if (!confirm(`${ids.length} örneği silmek istediğinize emin misiniz?`)) {
+        return;
+    }
+
+    try {
+
+        const result = await memFetch("/api/v1/qa/delete", {
+            method: "POST",
+            body: JSON.stringify({ ids })
+        });
+
+        memState.selected.clear();
+
+        showToast(`${result.deleted} örnek silindi.`);
+
+        await loadMemory();
+    }
+    catch (error) {
+        showToast("Silinemedi: " + error.message);
+    }
+}
+
+
+async function openMemoryModal(id) {
+
+    memState.editing = id;
+
+    memEl("memModalTitle").textContent = id ? "Örneği Düzenle" : "Yeni Örnek";
+    memEl("memModalDelete").classList.toggle("hidden", !id);
+    memEl("memModalQuestion").value = "";
+    memEl("memModalAnswer").value = "";
+    memEl("memModalMeta").innerHTML = "";
+
+    memEl("memModal").classList.remove("hidden");
+
+    if (!id) {
+        memEl("memModalMeta").innerHTML =
+            '<span class="mem-hint">Kaynak: Elle eklenen</span>';
+        memEl("memModalQuestion").focus();
+        return;
+    }
+
+    try {
+
+        const item = await memFetch(`/api/v1/qa/${encodeURIComponent(id)}`);
+
+        memEl("memModalQuestion").value = item.question || "";
+        memEl("memModalAnswer").value = item.answer || "";
+
+        const meta = [
+            `Kaynak: ${MEM_SOURCE_LABELS[item.source] || item.source || "-"}`,
+            `Güven: ${typeof item.confidence === "number" ? item.confidence.toFixed(2) : "-"}`,
+            `Kullanım: ${item.use_count || 0}`,
+            `Son kullanım: ${memDate(item.last_used_at)}`,
+            `Eklenme: ${memDate(item.created_at)}`,
+            item.updated_at ? `Düzenlenme: ${memDate(item.updated_at)}` : null,
+            (item.documents || []).length ? `Belgeler: ${item.documents.join(", ")}` : null,
+            `Kimlik: ${item.qa_id}`
+        ].filter(Boolean);
+
+        memEl("memModalMeta").innerHTML =
+            meta.map(m => `<span>${escapeHtml(m)}</span>`).join("");
+    }
+    catch (error) {
+        showToast("Örnek alınamadı: " + error.message);
+        closeMemoryModal();
+    }
+}
+
+
+function closeMemoryModal() {
+    memEl("memModal").classList.add("hidden");
+    memState.editing = null;
+}
+
+
+async function saveMemoryModal() {
+
+    const question = memEl("memModalQuestion").value.trim();
+    const answer = memEl("memModalAnswer").value.trim();
+
+    if (question.length < 8 || answer.length < 20) {
+        showToast("Soru en az 8, cevap en az 20 karakter olmalı.");
+        return;
+    }
+
+    const button = memEl("memModalSave");
+
+    button.disabled = true;
+
+    try {
+
+        if (memState.editing) {
+
+            const oldId = memState.editing;
+
+            const updated = await memFetch(`/api/v1/qa/${encodeURIComponent(oldId)}`, {
+                method: "PUT",
+                body: JSON.stringify({ question, answer })
+            });
+
+            if (updated.qa_id !== oldId && memState.selected.has(oldId)) {
+                memState.selected.delete(oldId);
+            }
+
+            showToast("Örnek güncellendi.");
+        }
+        else {
+
+            await memFetch("/api/v1/qa", {
+                method: "POST",
+                body: JSON.stringify({ question, answer })
+            });
+
+            showToast("Örnek eklendi.");
+        }
+
+        closeMemoryModal();
+
+        await loadMemory();
+    }
+    catch (error) {
+        showToast("Kaydedilemedi: " + error.message);
+    }
+    finally {
+        button.disabled = false;
+    }
+}
+
+
+async function runSimilarityTest() {
+
+    const question = memEl("memSimilarInput").value.trim();
+
+    const box = memEl("memSimilarResults");
+
+    if (question.length < 3) {
+        showToast("Test için bir soru yazın.");
+        return;
+    }
+
+    box.innerHTML = '<div class="mem-hint">Hesaplanıyor...</div>';
+
+    try {
+
+        const draft = memEl("memSimilarDraft").value.trim();
+
+        const data = await memFetch(
+            `/api/v1/qa/similar?${new URLSearchParams({ q: question, k: "10", draft })}`
+        );
+
+        const results = data.results || [];
+
+        if (!results.length) {
+            box.innerHTML = '<div class="mem-hint">Hafıza boş ya da sonuç yok.</div>';
+            return;
+        }
+
+        const passing = results.filter(r => r.passes).length;
+        const used = Math.min(passing, data.max_examples || 0);
+
+        const mode = data.query_mode === "qa"
+            ? (data.with_draft ? " Sorgu: soru + ara cevap." : " Sorgu: yalnızca soru (sohbette ara cevap da eklenir, skorlar biraz farklı olabilir).")
+            : "";
+
+        const summary = (passing
+            ? `Eşik ${data.threshold.toFixed(2)}: ${passing} örnek geçiyor, sohbette ilk ${used} tanesi kullanılır (ikinci tur çalışır).`
+            : `Eşik ${data.threshold.toFixed(2)}: hiçbir örnek geçmiyor, ikinci tur ÇALIŞMAZ (ara cevap son cevap olur).`) + mode;
+
+        box.innerHTML =
+            `<div class="mem-hint">${escapeHtml(summary)}</div>` +
+            results.map(r => {
+
+                const pct = Math.max(0, Math.min(100, Math.round(r.similarity * 100)));
+                const mark = Math.max(0, Math.min(100, Math.round(data.threshold * 100)));
+
+                return `
+                    <div class="mem-sim ${r.passes ? "mem-sim-pass" : ""}">
+                        <div class="mem-sim-score">
+                            <strong>${r.similarity.toFixed(3)}</strong>
+                            <div class="mem-bar">
+                                <div class="mem-bar-fill" style="width:${pct}%"></div>
+                                <div class="mem-bar-mark" style="left:${mark}%"></div>
+                            </div>
+                        </div>
+                        <div class="mem-sim-body">
+                            <div>
+                                ${r.passes ? '<span class="badge badge-success">eşiği geçiyor</span>' : ""}
+                                <span class="mem-source mem-source-${escapeHtml(r.source || "")}">${escapeHtml(MEM_SOURCE_LABELS[r.source] || r.source || "-")}</span>
+                                <button class="text-button" data-action="edit" data-id="${escapeHtml(r.qa_id)}">Düzenle</button>
+                            </div>
+                            <div class="mem-sim-q">${escapeHtml(r.question)}</div>
+                            <div class="mem-sim-a">${escapeHtml(r.answer || "")}</div>
+                        </div>
+                    </div>
+                `;
+            }).join("");
+    }
+    catch (error) {
+        box.innerHTML = `<div class="mem-hint">Hata: ${escapeHtml(error.message)}</div>`;
+    }
 }

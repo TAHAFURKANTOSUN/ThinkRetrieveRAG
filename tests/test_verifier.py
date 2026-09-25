@@ -546,6 +546,91 @@ kesik = verifier._truncate(bosluksuz, 1000)
 check("bosluksuz metin sert kesildi", len(kesik) > 900, len(kesik))
 
 
+title("16. Hiz siniri (429) kotayi yakmamali")
+
+
+class Fake429:
+    status_code = 429
+
+    def __init__(self, message, reset_ms=None, raw=None, headers=None):
+        meta = {}
+        if reset_ms is not None:
+            meta["headers"] = {"X-RateLimit-Limit": "20",
+                               "X-RateLimit-Reset": str(reset_ms)}
+        if raw:
+            meta["raw"] = raw
+        self._body = {"error": {"message": message, "code": 429,
+                                "metadata": meta}}
+        self.text = json.dumps(self._body)
+        self.headers = headers or {}
+
+    def json(self):
+        return self._body
+
+
+import json as _json      # noqa: E402,F811
+json = _json
+
+import time as _time      # noqa: E402
+
+dakika = Fake429("Rate limit exceeded: free-models-per-min. ",
+                 reset_ms=int((_time.time() + 30) * 1000))
+bilgi = glm_client.rate_limit_info(dakika)
+check("per-min -> scope minute", bilgi["scope"] == "minute", bilgi)
+check("X-RateLimit-Reset (ms) -> ~31 sn bekleme",
+      bilgi["wait_seconds"] is not None and 25 <= bilgi["wait_seconds"] <= 33,
+      bilgi)
+
+gun = Fake429("Rate limit exceeded: free-models-per-day. ")
+check("per-day -> scope day", glm_client.rate_limit_info(gun)["scope"] == "day")
+
+ust = Fake429("Provider returned error",
+              raw="qwen/x:free is temporarily rate-limited upstream.")
+bilgi = glm_client.rate_limit_info(ust)
+check("upstream -> scope upstream + varsayilan bekleme",
+      bilgi["scope"] == "upstream" and bilgi["wait_seconds"] == 20.0, bilgi)
+
+check("Retry-After basligi okunur",
+      glm_client.rate_limit_info(
+          Fake429("x", headers={"Retry-After": "7"}))["wait_seconds"] == 7.0)
+
+_eski_post = glm_client._session.post
+_eski_sleep = glm_client.time.sleep
+_eski_wait = glm_client.GLM_RATE_LIMIT_WAIT
+_eski_retries = glm_client.GLM_RETRIES
+cagri = []
+uyku = []
+glm_client.time.sleep = lambda s: uyku.append(s)
+glm_client.GLM_RETRIES = 1
+
+try:
+    glm_client._session.post = lambda *a, **k: (cagri.append(1), ust)[1]
+    glm_client.GLM_RATE_LIMIT_WAIT = 0
+    ok, _, hata = glm_client.chat([{"role": "user", "content": "x"}])
+    check("canli mod: 429'da TEK istek (tekrar yok)", len(cagri) == 1, cagri)
+    check("hata rate_limited_upstream", str(hata).startswith(
+        "rate_limited_upstream"), hata)
+    check("canli mod: beklemedi", uyku == [], uyku)
+
+    cagri.clear(); uyku.clear()
+    glm_client.GLM_RATE_LIMIT_WAIT = 60
+    ok, _, hata = glm_client.chat([{"role": "user", "content": "x"}])
+    check("toplu mod: bekleyip bir kez daha denedi", len(cagri) == 2, cagri)
+    check("toplu mod: saglayicinin suresi kadar bekledi", uyku == [20.0], uyku)
+
+    cagri.clear(); uyku.clear()
+    glm_client._session.post = lambda *a, **k: (cagri.append(1), gun)[1]
+    ok, _, hata = glm_client.chat([{"role": "user", "content": "x"}])
+    check("gunluk kota: beklemeden durdu", len(cagri) == 1 and uyku == [])
+    check("last_rate_limit dolu",
+          glm_client.last_rate_limit.get("scope") == "day")
+finally:
+    glm_client._session.post = _eski_post
+    glm_client.time.sleep = _eski_sleep
+    glm_client.GLM_RATE_LIMIT_WAIT = _eski_wait
+    glm_client.GLM_RETRIES = _eski_retries
+
+
 # ============================================================
 # SONUC
 # ============================================================

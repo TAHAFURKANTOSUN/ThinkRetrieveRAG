@@ -9,7 +9,7 @@ load_dotenv()
 
 MODEL_NAME = os.getenv(
     "MURSIT_MODEL",
-    "newmindai/Mursit-Large"
+    "newmindai/Mursit-Large-TR-Retrieval"
 )
 
 DEVICE = os.getenv(

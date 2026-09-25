@@ -169,6 +169,283 @@ def persentil(degerler, p):
 # ============================================================
 
 # ============================================================
+# THINKRETRIEVE KARSILASTIRMASI (arXiv:2608.10928, Tablo 1)
+# ============================================================
+# Ayni soru, ayni retrieval ve ayni context ile bes mod:
+#   st    standart tek tur (bugunku ara cevap)
+#   tts   orneksiz ikinci tur: "tekrar kontrol et" (sequential TTS)
+#   sicl  3 benzer ornek ILK istekte, tek tur (static input-level ICL)
+#   rand  rastgele ornekle ikinci tur (anlamsal alaka yok)
+#   tr    benzer ornekle ikinci tur (ThinkRetrieve; sorgu = soru + ara
+#         cevap, QA_MAX_STEPS adim, ornek tekrari yok)
+# Her mod altin cevaba gore GLM ile puanlanir (verifier.grade_against_gold).
+#
+# tr, esik UYGULANMADAN calistirilir ve ilk adimdaki en iyi ornegin
+# benzerligi kaydedilir; boylece farkli QA_MIN_SIMILARITY degerleri
+# tekrar kosmadan simule edilebilir (esik_taramasi): esigi gecmeyen
+# soruda canli sistem ikinci turu calistirmaz, yani sonuc = st.
+
+MODLAR = ("st", "tts", "sicl", "rand", "tr")
+
+ESIK_TARAMASI = (0.40, 0.50, 0.60, 0.70, 0.80)
+
+
+def mcnemar_p(b, c):
+    """Kesin (binom) iki yonlu McNemar p degeri.
+
+    b: A dogru / B yanlis, c: A yanlis / B dogru.
+    """
+
+    n = b + c
+
+    if n == 0:
+        return 1.0
+
+    k = min(b, c)
+
+    kuyruk = sum(math.comb(n, i) for i in range(0, k + 1)) / (2 ** n)
+
+    return min(1.0, 2 * kuyruk)
+
+
+def _eslestir(satirlar, a, b):
+    """Iki modun ikisinin de puanlandigi satirlar icin
+    (yardim, zarar): b dogru & a yanlis / a dogru & b yanlis."""
+
+    yardim = zarar = n = 0
+
+    for s in satirlar:
+
+        da, db = s.get(f"dogru_{a}"), s.get(f"dogru_{b}")
+
+        if da is None or db is None:
+            continue
+
+        n += 1
+
+        if db and not da:
+            yardim += 1
+        elif da and not db:
+            zarar += 1
+
+    return n, yardim, zarar
+
+
+def esik_taramasi(satirlar, esikler=ESIK_TARAMASI):
+    """tr'yi farkli esiklerle simule eder."""
+
+    uygun = [
+        s for s in satirlar
+        if s.get("dogru_st") is not None and s.get("dogru_tr") is not None
+    ]
+
+    sonuc = []
+
+    for esik in esikler:
+
+        if not uygun:
+            break
+
+        dogru = tetik = 0
+
+        for s in uygun:
+
+            benzerlik = s.get("tr_benzerlik")
+            calisir = benzerlik is not None and benzerlik >= esik
+
+            tetik += calisir
+            dogru += bool(s["dogru_tr"] if calisir else s["dogru_st"])
+
+        sonuc.append({
+            "esik": esik,
+            "dogruluk": yuzde(dogru, len(uygun)),
+            "tetiklenme": yuzde(tetik, len(uygun)),
+        })
+
+    return sonuc
+
+
+def mod_ozeti(satirlar):
+    """Mod basina dogruluk, yardim/zarar + McNemar, zorluk kirilimi,
+    esik taramasi. Hic mod kosulmamissa None."""
+
+    modlar = [
+        m for m in MODLAR
+        if any(s.get(f"dogru_{m}") is not None for s in satirlar)
+    ]
+
+    if not modlar:
+        return None
+
+    ozet = {"dogruluk": {}, "karsilastirma": [], "zorluk": {}}
+
+    for m in modlar:
+
+        puanli = [s for s in satirlar if s.get(f"dogru_{m}") is not None]
+
+        ozet["dogruluk"][m] = {
+            "n": len(puanli),
+            "yuzde": yuzde(sum(1 for s in puanli if s[f"dogru_{m}"]), len(puanli)),
+        }
+
+    ciftler = [("st", m) for m in modlar if m != "st"]
+
+    if "tr" in modlar:
+        ciftler += [(m, "tr") for m in ("tts", "sicl", "rand") if m in modlar]
+
+    for a, b in ciftler:
+
+        if a not in modlar:
+            continue
+
+        n, yardim, zarar = _eslestir(satirlar, a, b)
+
+        if not n:
+            continue
+
+        ozet["karsilastirma"].append({
+            "taban": a,
+            "yontem": b,
+            "n": n,
+            "yardim": yardim,
+            "zarar": zarar,
+            "net_yuzde": yuzde(yardim - zarar, n),
+            "mcnemar_p": round(mcnemar_p(yardim, zarar), 4),
+        })
+
+    for zorluk in sorted({s.get("zorluk") or "-" for s in satirlar}):
+
+        grup = [s for s in satirlar if (s.get("zorluk") or "-") == zorluk]
+
+        ozet["zorluk"][zorluk] = {
+            m: yuzde(
+                sum(1 for s in grup if s.get(f"dogru_{m}")),
+                sum(1 for s in grup if s.get(f"dogru_{m}") is not None),
+            )
+            for m in modlar
+            if any(s.get(f"dogru_{m}") is not None for s in grup)
+        }
+
+    if "tr" in modlar and "st" in modlar:
+        ozet["esik_taramasi"] = esik_taramasi(satirlar)
+
+    return ozet
+
+
+def modlari_calistir(kayit, context, st_cevap, modlar, bag):
+    """Bir soru icin istenen modlari uretir ve altin cevaba gore
+    puanlar. bag: gerekli fonksiyon/modul referanslari (import
+    maliyeti main'de odeniyor, testte sahtelenebilsin diye).
+
+    Doner: satira eklenecek alanlar.
+    """
+
+    soru = kayit["soru"]
+    altin = kayit.get("altin_cevap")
+    qa = bag["qa_memory"]
+
+    # Kendi sorusu ornek olarak gelmesin (tam eslesme sizintisi)
+    kendi = [qa.qa_id_for(soru)]
+
+    out = {}
+
+    cevaplar = {"st": st_cevap}
+
+    for mod in modlar:
+
+        if mod == "st":
+            continue
+
+        t0 = time.perf_counter()
+
+        try:
+
+            if mod == "tts":
+
+                cevap, _, hata, _ = bag["refine_step"](soru, context, st_cevap, [])
+
+            elif mod == "rand":
+
+                ornekler = qa.random_examples(k=qa.QA_MAX_EXAMPLES, exclude_ids=kendi)
+                out["rand_ornek"] = [e.get("qa_id") for e in ornekler]
+                cevap, _, hata, _ = bag["refine_step"](soru, context, st_cevap, ornekler)
+
+            elif mod == "sicl":
+
+                ornekler = qa.find_similar(
+                    soru, k=3, min_similarity=-1.0, exclude_ids=kendi
+                )[:3]
+                out["sicl_ornek"] = [e.get("qa_id") for e in ornekler]
+                messages, _ = qa.build_sicl_messages(
+                    soru, context, ornekler,
+                    bag["SYSTEM_PROMPT"], bag["build_user_prompt"],
+                )
+                cevap = bag["chat_with_t1"](messages=messages, temperature=0.2)["content"]
+                hata = None
+
+            elif mod == "tr":
+
+                cevap, hata = st_cevap, None
+                kullanilan = list(kendi)
+                out["tr_ornek"] = []
+
+                for adim in range(qa.QA_MAX_STEPS):
+
+                    ornekler = qa.find_similar(
+                        soru, draft=cevap, min_similarity=-1.0,
+                        exclude_ids=kullanilan,
+                    )
+
+                    if not ornekler:
+                        break
+
+                    if adim == 0:
+                        out["tr_benzerlik"] = ornekler[0]["similarity"]
+
+                    yeni, used, hata, _ = bag["refine_step"](soru, context, cevap, ornekler)
+
+                    if hata:
+                        break
+
+                    kullanilan += [e.get("qa_id") for e in used]
+                    out["tr_ornek"] += [e.get("qa_id") for e in used]
+                    cevap = yeni
+
+            else:
+                continue
+
+        except bag["T1Error"] as exc:
+            cevap, hata = None, str(exc)
+
+        out[f"t_{mod}"] = round(time.perf_counter() - t0, 2)
+
+        if hata or not cevap:
+            out[f"hata_{mod}"] = str(hata or "bos")[:200]
+            cevaplar[mod] = None
+            continue
+
+        cevaplar[mod] = cevap
+        out[f"cevap_{mod}"] = cevap
+
+    # Puanlama (altin cevap yoksa dogru_* = None, olcumden dislanir)
+    for mod, cevap in cevaplar.items():
+
+        if cevap is None:
+            out[f"dogru_{mod}"] = None
+            continue
+
+        puan = bag["grade"](soru, altin, cevap)
+
+        out[f"dogru_{mod}"] = puan["dogru"]
+        out[f"puan_{mod}"] = puan["puan"]
+
+        if puan["durum"] != "ok":
+            out[f"puan_durum_{mod}"] = puan["durum"]
+
+    return out
+
+
+# ============================================================
 # ON KONTROL: beklenen chunk'lar index'te var mi
 # ============================================================
 # Belge yeniden yuklenince (ya da index --force ile yeniden
@@ -243,6 +520,13 @@ def main():
     parser.add_argument("--top-k", type=int, default=None)
     parser.add_argument("--skip-check", action="store_true",
                         help="beklenen chunk_id on kontrolunu atla")
+    parser.add_argument("--modes", default="",
+                        help="ThinkRetrieve karsilastirmasi: virgullu "
+                             "st,tts,sicl,rand,tr (bos = sadece st). "
+                             "Altin cevap gerektirir.")
+    parser.add_argument("--allow-leak", action="store_true",
+                        help="benchmark kaynakli ornekleri DISLAMA "
+                             "(sizintili olcum; onerilmez)")
     args = parser.parse_args()
 
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -322,6 +606,55 @@ def main():
         )
         from app import verifier               # noqa: E402
         from app import glm_client             # noqa: E402
+
+    modlar = [m.strip() for m in args.modes.split(",") if m.strip()]
+
+    bilinmeyen = [m for m in modlar if m not in MODLAR]
+
+    if bilinmeyen:
+        raise SystemExit(f"Bilinmeyen mod: {bilinmeyen}. Gecerli: {MODLAR}")
+
+    if modlar and not cevap_var:
+        raise SystemExit("--modes cevap uretimi gerektirir (--no-answer ile olmaz).")
+
+    if modlar and "st" not in modlar:
+        modlar.insert(0, "st")
+
+    bag = None
+
+    if modlar:
+
+        from app import qa_memory               # noqa: E402
+        from app.main import refine_step        # noqa: E402
+
+        altinsiz = sum(1 for k in kalan if not k.get("altin_cevap"))
+
+        if altinsiz:
+            print(f"UYARI: {altinsiz} soruda altin_cevap yok; bu sorular "
+                  "dogruluk olcumunden dislanir.\n"
+                  "       Tamamlamak icin: python tools/bench_gold.py")
+
+        # Sizinti korumasi: benchmark kaynakli ornekler dislanir
+        if not args.allow_leak and "benchmark" not in qa_memory.QA_EXCLUDE_SOURCES:
+            qa_memory.QA_EXCLUDE_SOURCES = list(qa_memory.QA_EXCLUDE_SOURCES) + ["benchmark"]
+
+        # Toplu kosu: 429'da bekle (canli sohbette 0)
+        glm_client.GLM_RATE_LIMIT_WAIT = max(glm_client.GLM_RATE_LIMIT_WAIT, 90)
+
+        bag = {
+            "qa_memory": qa_memory,
+            "refine_step": refine_step,
+            "chat_with_t1": chat_with_t1,
+            "T1Error": T1Error,
+            "grade": verifier.grade_against_gold,
+            "SYSTEM_PROMPT": SYSTEM_PROMPT,
+            "build_user_prompt": build_user_prompt,
+        }
+
+        print(f"Modlar: {', '.join(modlar)}  (soru basina {len(modlar)} "
+              f"cevap + {len(modlar)} puanlama; T1 ~60 sn/cagri)")
+        print(f"Ornek dislama: {qa_memory.QA_EXCLUDE_SOURCES or '-'}  "
+              f"sorgu modu: {qa_memory.QA_QUERY_MODE}  adim: {qa_memory.QA_MAX_STEPS}")
 
     top_k = args.top_k or int(os.getenv("BENCH_TOP_K", "5"))
 
@@ -584,6 +917,14 @@ def main():
                     satir["glm_reason"] = (dogrulama.get("reason") or "")[:400]
                     satir["desteksiz_iddia"] = len(
                         dogrulama.get("unsupported_claims") or []
+                    )
+
+                # ThinkRetrieve karsilastirmasi (ayni context)
+                if modlar and satir.get("cevap"):
+
+                    satir["zorluk"] = kayit.get("zorluk")
+                    satir.update(
+                        modlari_calistir(kayit, context, satir["cevap"], modlar, bag)
                     )
 
             cikti.write(json.dumps(satir, ensure_ascii=False) + "\n")
@@ -951,6 +1292,11 @@ def ozetle(sonuc_yol, top_k, elenen=0):
             "p95": round(persentil(uctan_uca, 95), 2),
         }
 
+    modlar_ozet = mod_ozeti(satirlar)
+
+    if modlar_ozet:
+        ozet["modlar"] = modlar_ozet
+
     # ---- yaz ----
     with open(os.path.join(OUT_DIR, "summary.json"), "w",
               encoding="utf-8") as f:
@@ -1109,6 +1455,55 @@ def yazdir(ozet):
             u = ozet["uctan_uca"]
             print(f"  {'UCTAN UCA':<16}{u['ortalama']:>8.2f}"
                   f"{u['p50']:>8.2f}{u['p95']:>8.2f}")
+
+    if ozet.get("modlar"):
+        modlari_yazdir(ozet["modlar"])
+
+
+MOD_ADLARI = {
+    "st": "ST   (tek tur)",
+    "tts": "TTS  (orneksiz 2. tur)",
+    "sicl": "S-ICL (statik ornek)",
+    "rand": "Rand (rastgele ornek)",
+    "tr": "TR   (ThinkRetrieve)",
+}
+
+
+def modlari_yazdir(m):
+
+    print()
+    print("=" * 62)
+    print("THINKRETRIEVE KARSILASTIRMASI  (altin cevaba gore dogruluk)")
+    print("=" * 62)
+
+    for mod, d in m["dogruluk"].items():
+        print(f"  {MOD_ADLARI.get(mod, mod):<26} %{d['yuzde']:<6} (n={d['n']})")
+
+    if m.get("karsilastirma"):
+        print()
+        print(f"  {'karsilastirma':<16}{'n':>4}{'yardim':>8}{'zarar':>7}"
+              f"{'net':>8}{'McNemar p':>12}")
+        for c in m["karsilastirma"]:
+            print(f"  {c['taban'] + ' -> ' + c['yontem']:<16}{c['n']:>4}"
+                  f"{c['yardim']:>8}{c['zarar']:>7}"
+                  f"{('%' + str(c['net_yuzde'])):>8}{c['mcnemar_p']:>12}")
+
+    if m.get("zorluk"):
+        print()
+        for z, d in m["zorluk"].items():
+            print(f"  zorluk={z:<8} " + "  ".join(
+                f"{k}=%{v}" for k, v in d.items()))
+
+    if m.get("esik_taramasi"):
+        print()
+        print("  QA_MIN_SIMILARITY taramasi (tr esigi gecmezse st):")
+        for e in m["esik_taramasi"]:
+            print(f"    esik {e['esik']:.2f}  dogruluk %{e['dogruluk']:<6}"
+                  f" ikinci tur %{e['tetiklenme']}")
+
+    print()
+    print("  Okuma: TR, TTS ve Rand'i gecmiyorsa kazanc ornekten degil")
+    print("  ikinci turdan ya da sanstandir (makale Tablo 1 mantigi).")
 
 
 if __name__ == "__main__":

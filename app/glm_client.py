@@ -164,8 +164,88 @@ if GLM_RESPONSE_FORMAT not in FORMAT_LADDER + ("auto",):
 FORMAT_PINNED = GLM_RESPONSE_FORMAT != "auto"
 
 
-# Gecici hatalar
-RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+# Gecici hatalar. 429 BURADA DEGIL: hiz sinirinda 1.5 sn sonra
+# tekrar denemek sadece kotayi harciyor (olculen: qa_seed 36 istegi
+# art arda 429'a yakti, OpenRouter free: 20 istek/dk, 50 istek/gun).
+# 429 asagida ayri ele aliniyor (bkz. rate_limit_info).
+RETRY_STATUS = {408, 409, 425, 500, 502, 503, 504}
+
+
+# 429 gelince en fazla bu kadar saniye beklenip BIR KEZ tekrar
+# denenir. Canli sohbette 0 (bekleme yok, dogrulama atlanir);
+# toplu araclar (tools/qa_seed.py) kendisi yukseltir.
+GLM_RATE_LIMIT_WAIT = float(os.getenv("GLM_RATE_LIMIT_WAIT", "0"))
+
+
+# Son 429'un ayrintisi (araclar okuyup karar verir):
+#   {"scope": "minute" | "day" | "upstream" | "unknown",
+#    "wait_seconds": float | None, "message": str}
+last_rate_limit = {}
+
+
+def rate_limit_info(response):
+    """429 cevabindan kapsam ve bekleme suresini cikarir.
+
+    OpenRouter ornekleri:
+      "Rate limit exceeded: free-models-per-min."  + X-RateLimit-Reset (ms)
+      "Rate limit exceeded: free-models-per-day."
+      "... is temporarily rate-limited upstream. Please retry shortly"
+    """
+
+    text = response.text or ""
+
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+
+    error = (body.get("error") or {}) if isinstance(body, dict) else {}
+    metadata = error.get("metadata") or {}
+    headers = dict(metadata.get("headers") or {})
+    headers.update(response.headers or {})
+
+    lowered = (str(error.get("message") or "") + " "
+               + str(metadata.get("raw") or "") + " " + text).lower()
+
+    if "per-day" in lowered or "per day" in lowered:
+        scope = "day"
+    elif "per-min" in lowered or "per minute" in lowered:
+        scope = "minute"
+    elif "upstream" in lowered:
+        scope = "upstream"
+    else:
+        scope = "unknown"
+
+    wait = None
+
+    retry_after = headers.get("Retry-After") or headers.get("retry-after")
+
+    if retry_after:
+        try:
+            wait = float(retry_after)
+        except (TypeError, ValueError):
+            wait = None
+
+    reset = headers.get("X-RateLimit-Reset") or headers.get("x-ratelimit-reset")
+
+    if wait is None and reset:
+        try:
+            reset = float(reset)
+            # ms cinsinden epoch (OpenRouter) ya da saniye
+            if reset > 1e12:
+                reset /= 1000.0
+            wait = max(0.0, reset - time.time()) + 1.0
+        except (TypeError, ValueError):
+            wait = None
+
+    if wait is None and scope == "upstream":
+        wait = 20.0          # "retry shortly"; saglayici sure vermiyor
+
+    return {
+        "scope": scope,
+        "wait_seconds": round(wait, 1) if wait is not None else None,
+        "message": (str(error.get("message") or "") or text)[:160],
+    }
 
 
 _session = requests.Session()
@@ -585,6 +665,41 @@ def chat(
                     )
 
                     return True, content, None
+
+            elif response.status_code == 429:
+
+                info = rate_limit_info(response)
+
+                last_rate_limit.clear()
+                last_rate_limit.update(info)
+
+                last_error = (
+                    f"rate_limited_{info['scope']}: {info['message']}"
+                )
+
+                wait = info["wait_seconds"]
+
+                logger.warning(
+                    "[GLM] hiz siniri (%s), bekleme %s sn",
+                    info["scope"],
+                    wait if wait is not None else "?",
+                )
+
+                # Gunluk kota ya da izin verilen beklemeden uzun:
+                # bekleme, tekrar deneme. Kotayi yakma.
+                if (
+                    info["scope"] == "day"
+                    or wait is None
+                    or wait > GLM_RATE_LIMIT_WAIT
+                    or attempt >= GLM_RETRIES
+                ):
+                    break
+
+                time.sleep(wait)
+
+                attempt += 1
+
+                continue
 
             else:
 

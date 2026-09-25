@@ -7,6 +7,7 @@ Calistir:
 """
 
 import json
+import re
 import os
 import sys
 
@@ -23,6 +24,9 @@ os.environ["QA_MIN_SIMILARITY"] = "0.80"
 os.environ["QA_AUTO_STORE"] = "true"
 os.environ["QA_STORE_MIN_CONFIDENCE"] = "0.7"
 os.environ["QA_EXCLUDE_SOURCES"] = ""
+os.environ["QA_AUTO_APPROVE"] = "true"   # eski testler; bekleme ayrica test ediliyor
+os.environ["QA_MAX_STEPS"] = "1"
+os.environ["QA_QUERY_MODE"] = "qa"
 os.environ["GLM_API_URL"] = "http://mock/v1"
 os.environ["GLM_MODEL"] = "mock"
 os.environ["VERIFIER_ENABLED"] = "true"
@@ -91,6 +95,13 @@ class FakeIndices:
     def create(self, index, body):
         self.store.setdefault(index, {})
 
+    def put_mapping(self, index, body):
+        pass
+
+
+class NotFound(Exception):
+    pass
+
 
 class FakeClient:
     """QA index'i icin: index/search (knn cos, must_not source)."""
@@ -100,24 +111,119 @@ class FakeClient:
         self.indices = FakeIndices(self.store)
 
     def index(self, index, id, body, refresh=False):
-        self.store.setdefault(index, {})[id] = body
+        self.store.setdefault(index, {})[id] = dict(body)
+
+    def get(self, index, id, _source_includes=None):
+        doc = self.store.get(index, {}).get(id)
+        if doc is None:
+            raise NotFound(id)
+        if _source_includes:
+            doc = {k: v for k, v in doc.items() if k in _source_includes}
+        return {"_source": dict(doc)}
+
+    def delete(self, index, id, refresh=False):
+        self.store.get(index, {}).pop(id)
+
+    def delete_by_query(self, index, body, refresh=False):
+        ids = body["query"]["terms"]["qa_id"]
+        n = 0
+        for i in ids:
+            if self.store.get(index, {}).pop(i, None) is not None:
+                n += 1
+        return {"deleted": n}
+
+    def update(self, index, id, body, retry_on_conflict=0):
+        doc = self.store[index][id]
+        doc["use_count"] = (doc.get("use_count") or 0) + 1
+        doc["last_used_at"] = body["script"]["params"]["t"]
+
+    def update_by_query(self, index, body, refresh=False):
+        ids = body["query"]["terms"]["qa_id"]
+        n = 0
+        for i in ids:
+            doc = self.store.get(index, {}).get(i)
+            if doc is not None:
+                doc["status"] = body["script"]["params"]["s"]
+                n += 1
+        return {"updated": n}
+
+    # --- kucuk bir OpenSearch sorgu yorumlayicisi (testler icin) ---
+
+    def _match(self, doc, q):
+        if not q or "match_all" in q or "knn" in q:
+            return True
+        if "function_score" in q:
+            return self._match(doc, q["function_score"].get("query"))
+        if "term" in q:
+            (f, v), = q["term"].items()
+            return doc.get(f) == v
+        if "terms" in q:
+            (f, vs), = q["terms"].items()
+            return doc.get(f) in vs
+        if "range" in q:
+            (f, r), = q["range"].items()
+            val = doc.get(f)
+            return val is not None and all(
+                (op == "gt" and val > x) or (op == "gte" and val >= x)
+                for op, x in r.items())
+        if "match" in q:
+            (f, spec), = q["match"].items()
+            return spec["query"].lower() in (doc.get(f) or "").lower()
+        if "bool" in q:
+            b = q["bool"]
+            if not all(self._match(doc, x) for x in b.get("must", [])):
+                return False
+            if not all(self._match(doc, x) for x in b.get("filter", [])):
+                return False
+            if any(self._match(doc, x) for x in b.get("must_not", [])):
+                return False
+            sh = b.get("should", [])
+            if sh and sum(self._match(doc, x) for x in sh) < b.get(
+                    "minimum_should_match", 1):
+                return False
+            return True
+        raise ValueError(f"desteklenmeyen sorgu: {q}")
+
+    @staticmethod
+    def _knn_vector(q):
+        if isinstance(q, dict):
+            if "knn" in q:
+                return q["knn"]["embedding"]["vector"]
+            for v in q.values():
+                r = FakeClient._knn_vector(v)
+                if r is not None:
+                    return r
+        if isinstance(q, list):
+            for v in q:
+                r = FakeClient._knn_vector(v)
+                if r is not None:
+                    return r
+        return None
 
     def search(self, index, body):
-        docs = list(self.store.get(index, {}).values())
-        query = body["query"]
-        exclude = []
-        if "bool" in query:
-            exclude = query["bool"]["must_not"][0]["terms"]["source"]
-            query = query["bool"]["must"][0]
-        vector = np.array(query["knn"]["embedding"]["vector"])
-        hits = []
-        for doc in docs:
-            if doc["source"] in exclude:
-                continue
-            cos = float(np.dot(vector, np.array(doc["embedding"])))
-            hits.append({"_score": (1 + cos) / 2, "_source": doc})
-        hits.sort(key=lambda h: h["_score"], reverse=True)
-        return {"hits": {"hits": hits[:body["size"]]}}
+        docs = [d for d in self.store.get(index, {}).values()
+                if self._match(d, body.get("query"))]
+        vector = self._knn_vector(body.get("query"))
+        if vector is not None:
+            v = np.array(vector)
+            hits = [{"_score": (1 + float(np.dot(v, np.array(d["embedding"])))) / 2,
+                     "_source": d} for d in docs]
+            hits.sort(key=lambda h: h["_score"], reverse=True)
+            return {"hits": {"hits": hits[:body["size"]]}}
+        for spec in reversed(body.get("sort", [])):
+            field, opt = next(iter(spec.items()))
+            if isinstance(opt, str):
+                opt = {"order": opt}
+            docs.sort(key=lambda d: (d.get(field) is None, d.get(field) or 0),
+                      reverse=opt["order"] == "desc")
+        total = len(docs)
+        start = body.get("from", 0)
+        docs = docs[start:start + body["size"]]
+        fields = body.get("_source")
+        return {"hits": {"total": {"value": total}, "hits": [
+            {"_source": ({k: d.get(k) for k in fields} if isinstance(fields, list)
+                         else dict(d)), "sort": [d.get("qa_id")]}
+            for d in docs]}}
 
 
 fake = FakeClient()
@@ -255,7 +361,7 @@ check("en fazla QA_MAX_EXAMPLES ornek", len(kullanilan) <= qa_memory.QA_MAX_EXAM
 check("context hala var", "Sözleşmenin feshi" in msgs[-1]["content"])
 check("ornek bolumu var", "[ÖRNEK 1]" in msgs[-1]["content"])
 check("rehber kurali prompt'ta",
-      "YALNIZCA yöntem ve biçim rehberidir" in msgs[-1]["content"])
+      "YALNIZCA yöntem rehberidir" in msgs[-1]["content"])
 check("Turkce karaktersiz yazim ayni kimlik",
       qa_memory.qa_id_for("Şahıs nasıl başvurur?") ==
       qa_memory.qa_id_for("sahis nasil basvurur"))
@@ -374,13 +480,278 @@ M.chat_with_t1 = fake_t1
 # 5d: blocking /chat
 M.chat_with_t1 = lambda messages, temperature=0.2, **kw: (
     {"content": "Blocking son cevap."}
-    if "BENZER SORU-CEVAP" in messages[-1]["content"]
+    if "BENZER SORU VE ÇÖZÜM YOLU" in messages[-1]["content"]
     else {"content": "Ara cevap."}
 )
 cevap = M.chat(M.ChatRequest(message="Fesih hakki kimde?", top_k=5))
 check("blocking: son cevap donuyor", cevap.answer == "Blocking son cevap.",
       cevap.answer)
 check("blocking: qa alani dolu", cevap.qa and cevap.qa["refined"])
+
+
+# ============================================================
+title("6. Admin paneli API'si")
+# ============================================================
+
+from fastapi import HTTPException              # noqa: E402
+
+M.chat_with_t1 = fake_t1
+
+# kullanim sayaci: refine calisinca kullanilan ornekler +1
+fesih_id = qa_memory.qa_id_for("Fesih bildirimi NASIL yapılır")
+once = fake.store[qa_memory.QA_INDEX][fesih_id].get("use_count") or 0
+olaylar("Fesih ne zaman sona erer?")
+sonra = fake.store[qa_memory.QA_INDEX][fesih_id].get("use_count") or 0
+check("refine kullanilan ornegin sayacini artirdi", sonra > once,
+      (once, sonra))
+check("last_used_at yazildi",
+      fake.store[qa_memory.QA_INDEX][fesih_id].get("last_used_at"))
+
+liste = M.qa_list()
+check("liste: toplam dogru",
+      liste["total"] == len(fake.store[qa_memory.QA_INDEX]), liste["total"])
+check("liste: embedding donmez",
+      all("embedding" not in i for i in liste["items"]))
+
+check("liste: kaynak filtresi",
+      all(i["source"] == "benchmark" for i in M.qa_list(source="benchmark")["items"])
+      and M.qa_list(source="benchmark")["total"] == 1)
+
+check("liste: metin aramasi",
+      M.qa_list(q="tazminat")["total"] == 1)
+
+cok = M.qa_list(sort="most_used")["items"]
+check("liste: en cok kullanilan basta", cok[0]["qa_id"] == fesih_id,
+      [i["qa_id"] for i in cok])
+
+check("liste: sayfalama",
+      len(M.qa_list(size=1, page=2)["items"]) == 1
+      and M.qa_list(size=1, page=2)["page"] == 2)
+
+# yeni ekleme + ayni soru 409
+yeni = M.qa_add(M.QAExampleRequest(
+    question="Tahliye davasi nasil acilir?",
+    answer="Tahliye davasi yetkili sulh hukuk mahkemesinde acilir; belge s.5."))
+check("yeni ornek eklendi", yeni["status"] == "success")
+try:
+    M.qa_add(M.QAExampleRequest(
+        question="tahliye davası nasıl açılır",
+        answer="Ayni sorunun farkli yazimi, tekrar eklenmemeli burada."))
+    check("ayni soru 409", False)
+except HTTPException as exc:
+    check("ayni soru 409", exc.status_code == 409, exc.status_code)
+
+# duzenleme: cevap degisir, id ayni, sayac korunur
+guncel = M.qa_update(fesih_id, M.QAExampleRequest(
+    question="Fesih bildirimi NASIL yapılır",
+    answer="Duzenlenmis cevap: bildirim yazili yapilir, sayfa 4."))
+check("duzenleme: id ayni", guncel["qa_id"] == fesih_id)
+check("duzenleme: cevap guncellendi",
+      fake.store[qa_memory.QA_INDEX][fesih_id]["answer"].startswith("Duzenlenmis"))
+check("duzenleme: sayac korundu",
+      fake.store[qa_memory.QA_INDEX][fesih_id]["use_count"] == sonra)
+check("duzenleme: updated_at yazildi", guncel.get("updated_at"))
+
+# duzenleme: soru degisir -> yeni id, eski silinir, sayac tasinir
+tasinan = M.qa_update(fesih_id, M.QAExampleRequest(
+    question="Fesih bildirimi hangi sekilde yapilir?",
+    answer="Duzenlenmis cevap: bildirim yazili yapilir, sayfa 4."))
+yeni_id = tasinan["qa_id"]
+check("soru degisince yeni id", yeni_id != fesih_id)
+check("eski kayit silindi", fesih_id not in fake.store[qa_memory.QA_INDEX])
+check("sayac yeni kayda tasindi",
+      fake.store[qa_memory.QA_INDEX][yeni_id]["use_count"] == sonra)
+check("duzenleme cevabinda embedding yok", "embedding" not in tasinan)
+
+# baska bir sorunun uzerine yazma 409
+try:
+    M.qa_update(yeni_id, M.QAExampleRequest(
+        question="Tahliye davasi nasil acilir?",
+        answer="Cakisan soru metni, izin verilmemeli kesinlikle."))
+    check("cakisan soru 409", False)
+except HTTPException as exc:
+    check("cakisan soru 409", exc.status_code == 409)
+
+try:
+    M.qa_get("qa_yok")
+    check("olmayan kayit 404", False)
+except HTTPException as exc:
+    check("olmayan kayit 404", exc.status_code == 404)
+
+# benzerlik testi: esik uygulanmaz, passes isaretli
+sim = M.qa_similar("Fesih hakki kullanimi", k=10)
+check("benzerlik: esik bilgisi var", sim["threshold"] == qa_memory.QA_MIN_SIMILARITY)
+check("benzerlik: esigi gecmeyenler de listelenir",
+      any(not r["passes"] for r in sim["results"])
+      and any(r["passes"] for r in sim["results"]))
+check("benzerlik: qa_id var (duzenlemeye gecis)",
+      all(r.get("qa_id") for r in sim["results"]))
+
+# silme
+toplam = len(fake.store[qa_memory.QA_INDEX])
+check("tekli silme", M.qa_delete(yeni_id)["deleted"] == 1
+      and len(fake.store[qa_memory.QA_INDEX]) == toplam - 1)
+try:
+    M.qa_delete(yeni_id)
+    check("olmayani silme 404", False)
+except HTTPException as exc:
+    check("olmayani silme 404", exc.status_code == 404)
+
+hepsi = list(fake.store[qa_memory.QA_INDEX])
+check("toplu silme",
+      M.qa_delete_many(M.QADeleteRequest(ids=hepsi[:2]))["deleted"] == 2)
+
+# liste sorgusu yapisi (gercek OpenSearch icin)
+body = qa_memory.build_list_body("fesih", "manual", "relevance", 3, 10)
+check("sorgu: from/size", body["from"] == 20 and body["size"] == 10)
+check("sorgu: aramada alaka siralamasi (sort yok)", "sort" not in body)
+check("sorgu: kaynak filtresi",
+      body["query"]["bool"]["filter"] == [{"term": {"source": "manual"}}])
+check("sorgu: size ust siniri", qa_memory.build_list_body(size=10000)["size"] == 200)
+check("sorgu: embedding istenmez", "embedding" not in body["_source"])
+
+
+# ============================================================
+title("7. ThinkRetrieve uyumu: atif, QA-QA, cikti bicimi")
+# ============================================================
+
+atifli = ("Belge bağlamına göre cevap:\n\nHukuk kuralı iki türlüdür (Belge: X.pdf, Sayfa: 2).\n"
+          "Kamu hukuku devleti ilgilendirir, KAYNAK 1'e göre (s. 7).\n\n"
+          "**Kaynak:**\n- KAYNAK 1 (Belge: Özel Hukuk.pdf, Sayfa: 2)")
+temiz = qa_memory.strip_citations(atifli)
+check("atif: sayfa numarasi kalmadi", not re.search(r"[Ss]ayfa|s\.\s*\d", temiz), temiz)
+check("atif: KAYNAK n kalmadi", "KAYNAK" not in temiz.upper().replace("KAYNAKÇA", ""), temiz)
+check("atif: icerik korundu", "Kamu hukuku devleti ilgilendirir" in temiz, temiz)
+
+check("QA modu: korpus metni soru+cevap",
+      qa_memory.corpus_text("Soru?", "Cevap metni") == "Soru?\nCevap metni")
+check("QA modu: sorgu metni soru+ara cevap",
+      qa_memory.query_text("Soru?", "Ara cevap") == "Soru?\nAra cevap")
+check("QA modu: ara cevap yoksa sadece soru",
+      qa_memory.query_text("Soru?", None) == "Soru?")
+check("QA modu: vektor metninde atif yok",
+      "Sayfa" not in qa_memory.corpus_text("S?", atifli))
+eski_mod = qa_memory.QA_QUERY_MODE
+qa_memory.QA_QUERY_MODE = "q"
+check("Q modu: korpus metni sadece soru",
+      qa_memory.corpus_text("Soru?", "Cevap") == "Soru?")
+qa_memory.QA_QUERY_MODE = eski_mod
+
+c, n = qa_memory.parse_refined("ANA NOKTALAR:\n- hüküm\n- şart\n\nCEVAP:\nSon cevap burada.")
+check("parse: CEVAP ayrildi", c == "Son cevap burada." and "hüküm" in n, (c, n))
+c, n = qa_memory.parse_refined("**ANA NOKTALAR:**\n- a\n\n**CEVAP:** Kalin baslikli cevap.")
+check("parse: kalin basliklar", c == "Kalin baslikli cevap.", c)
+c, n = qa_memory.parse_refined("Duz metin cevap.")
+check("parse: bicimsiz metin aynen", c == "Duz metin cevap." and n == "")
+c, n = qa_memory.parse_refined("ANA NOKTALAR:\n- a\n- b\n\nBaslıksız son cevap.")
+check("parse: CEVAP basligi yoksa noktalar atilir", c == "Baslıksız son cevap.", c)
+
+m, u = qa_memory.build_refine_messages("S?", "ctx", "taslak", [])
+check("orneksiz -> TTS (yeniden kontrol) sablonu",
+      "BENZER" not in m[-1]["content"] and "yeniden kontrol" in m[-1]["content"] and u == [])
+m, u = qa_memory.build_refine_messages("S?", "ctx", "taslak",
+                                        [{"question": "Q", "answer": "A (Sayfa: 3) cozum"}])
+check("ornekli sablonda 'Çözüm yolu' ve atifsiz",
+      "Çözüm yolu: A cozum" in m[-1]["content"], m[-1]["content"][-400:])
+check("sablon ANA NOKTALAR/CEVAP istiyor",
+      "ANA NOKTALAR:" in m[-1]["content"] and "CEVAP:" in m[-1]["content"])
+
+sm, su = qa_memory.build_sicl_messages(
+    "Fesih nedir?", uzun_context, ornekler, "S" * 500, M.build_user_prompt)
+check("S-ICL: ornekler ilk istekte",
+      "BENZER SORULAR VE ÇÖZÜM YOLLARI" in sm[-1]["content"]
+      and "================ QUESTION" in sm[-1]["content"])
+check("S-ICL: butce asilmiyor",
+      sum(len(x["content"]) for x in sm) <= qa_memory.REFINE_MAX_PROMPT_CHARS)
+
+
+# ============================================================
+title("8. Otomatik ekleme onay bekler (QA_AUTO_APPROVE=false)")
+# ============================================================
+
+qa_memory.QA_AUTO_APPROVE = False
+ok, pid = qa_memory.add_example(
+    "Temyiz suresi ne kadardir?",
+    "Temyiz suresi teblig tarihinden itibaren iki haftadir, belgeye gore.",
+    source="verified", confidence=0.9)
+check("verified -> pending", fake.store[qa_memory.QA_INDEX][pid]["status"] == "pending")
+check("pending aramada kullanilmaz",
+      all(r["qa_id"] != pid for r in qa_memory.find_similar("Temyiz nasil yapilir?", min_similarity=-1)))
+check("pending listede filtrelenir",
+      [i["qa_id"] for i in M.qa_list(status="pending")["items"]] == [pid])
+check("pending rastgele ornekte de yok",
+      all(r["qa_id"] != pid for r in qa_memory.random_examples(k=50)))
+check("onayla", M.qa_approve(M.QADeleteRequest(ids=[pid]))["approved"] == 1)
+check("onaydan sonra aramada",
+      any(r["qa_id"] == pid for r in qa_memory.find_similar("Temyiz nasil yapilir?")))
+qa_memory.add_example(
+    "Temyiz suresi ne kadardir?",
+    "Guncel: temyiz suresi teblig tarihinden itibaren iki haftadir.",
+    source="verified", confidence=0.9)
+check("onayli kayit tekrar dogrulaninca pending'e dusmez",
+      fake.store[qa_memory.QA_INDEX][pid]["status"] == "approved")
+mid = qa_memory.create_example("Istinaf yoluna nasil basvurulur?",
+                               "Istinaf basvurusu karari veren mahkemeye dilekceyle yapilir.")
+check("manuel ekleme (admin) dogrudan onayli",
+      fake.store[qa_memory.QA_INDEX][mid]["status"] == "approved")
+ev = olaylar("Temyiz kararina itiraz nasil olur?")
+qa_ev = [e for e in ev if e["type"] == "qa"]
+check("sohbette otomatik ekleme 'onay bekliyor' bildiriyor",
+      qa_ev and qa_ev[0]["qa"].get("stored_pending") is True, qa_ev)
+qa_memory.QA_AUTO_APPROVE = True
+
+
+# ============================================================
+title("9. Cok adimli dongu (QA_MAX_STEPS=2) ve tekrar engeli")
+# ============================================================
+
+qa_memory.add_example("Kira sozlesmesi nasil feshedilir?",
+                      "Kira sozlesmesi bildirim suresine uyularak yazili bildirimle feshedilir.",
+                      source="generated")
+qa_memory.add_example("Kira bedeli nasil artirilir?",
+                      "Kira bedeli sozlesmedeki ve kanundaki sinirlar icinde artirilir.",
+                      source="generated")
+
+gomulen = []
+_eski_embed = qa_memory._embed
+qa_memory._embed = lambda t: (gomulen.append(t), _eski_embed(t))[1]
+
+cagrilar = []
+
+
+def adimli_t1(messages, temperature=0.2, **kw):
+    cagrilar.append(messages[-1]["content"])
+    return {"content": f"ANA NOKTALAR:\n- nokta\n\nCEVAP:\nAdim {len(cagrilar)} cevabi."}
+
+
+M.chat_with_t1 = adimli_t1
+qa_memory.QA_MAX_STEPS = 2
+_eski_max = qa_memory.QA_MAX_EXAMPLES
+qa_memory.QA_MAX_EXAMPLES = 1
+ev = olaylar("Kira artisi ne kadar olabilir?")
+qa_memory.QA_MAX_STEPS = 1
+qa_memory.QA_MAX_EXAMPLES = _eski_max
+qa_memory._embed = _eski_embed
+tipler = [e["type"] for e in ev]
+replaces = [e for e in ev if e["type"] == "replace"]
+ex_ev = [e for e in ev if e["type"] == "examples"]
+
+check("2 adim -> 2 T1 cagrisi", len(cagrilar) == 2, len(cagrilar))
+check("2 replace olayi, son cevap 2. adim",
+      len(replaces) == 2 and replaces[-1]["content"] == "Adim 2 cevabi.", replaces)
+check("kullaniciya ANA NOKTALAR gitmez",
+      all("ANA NOKTALAR" not in r["content"] for r in replaces))
+check("tekrar engeli: adimlarda farkli ornek",
+      len(ex_ev) == 2 and ex_ev[0]["examples"][0]["question"] != ex_ev[1]["examples"][0]["question"],
+      [e["examples"] for e in ex_ev])
+check("ikinci adim sorgusu 1. adim cevabini iceriyor (QA-QA)",
+      any("Kira artisi" in t and "Adim 1 cevabi" in t for t in gomulen),
+      [t[:60] for t in gomulen])
+check("ilk adim sorgusu ara cevabi iceriyor",
+      any("Kira artisi" in t and "Ara cevap." in t for t in gomulen))
+qa_ev = [e for e in ev if e["type"] == "qa"]
+check("qa.steps = 2", qa_ev and qa_ev[0]["qa"]["steps"] == 2)
+M.chat_with_t1 = fake_t1
 
 
 print()

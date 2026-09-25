@@ -59,6 +59,15 @@ from app import qa_memory                  # noqa: E402
 from app import verifier                   # noqa: E402
 
 
+def _qa_decontam():
+    yol = os.path.join(BASE, "tools", "qa_decontam.py")
+    spec = importlib.util.spec_from_file_location("tools_qa_decontam", yol)
+    modul = importlib.util.module_from_spec(spec)
+    sys.modules["tools_qa_decontam"] = modul
+    spec.loader.exec_module(modul)
+    return modul
+
+
 def _bench_generate():
     """tools/bench_generate.py yardimcilarini (chunk secimi, gurultu
     filtresi) tekrar yazmadan kullan."""
@@ -89,11 +98,17 @@ Soru kuralları:
 3. "Bu metinde" gibi ifadeler kullanma; soru tek başına anlamlı olsun.
 4. İçindekiler, sayfa numarası, telif, modül tanıtımı hakkında sorma.
 
-Cevap kuralları:
+Cevap kuralları (cevap bir ÇÖZÜM YOLU olmalı; ThinkRetrieve makalesindeki
+adım adım çözümlü örneklerin karşılığı):
 1. YALNIZCA verilen metne dayan; metinde olmayan hiçbir bilgi ekleme.
-2. Önce soruya doğrudan cevap ver, sonra gerekiyorsa kısa açıklama.
-3. İlgili madde/bölüm ve belge/sayfa bilgisini belirt.
-4. Türkçe, açık, 2-6 cümle.
+2. Şu adımları kısa kısa yaz:
+   İlgili hüküm: (hangi kural/kavram uygulanıyor)
+   Şartlar: (uygulanması için gerekenler, istisnalar)
+   Uygulama: (soruya nasıl uygulanıyor)
+   Sonuç: (sorunun cevabı, 1-2 cümle)
+3. Sayfa numarası, "KAYNAK 1", belge adı gibi atıflar YAZMA; örnek
+   başka sorularda yöntem rehberi olarak kullanılacak.
+4. Türkçe, açık; toplam 4-8 cümle.
 
 SADECE şu JSON'u döndür:
 {"soru": "...", "cevap": "..."}"""
@@ -174,6 +189,67 @@ def pipeline_cevap(soru, top_k=5):
     return cevap, context, judge_sources(sources, parents), None
 
 
+# ============================================================
+# HIZ SINIRI
+# ============================================================
+# OpenRouter ":free" modeller: 20 istek/dk, 50 istek/gun (10$
+# kredi yuklenirse 1000/gun). Her ornek 2 GLM cagrisi (uretim +
+# dogrulama). Eskiden araç istekleri art arda atiyordu ve 429'da
+# 1.5 sn sonra tekrar deniyordu: 90 adayin hepsi 429 ile yandi.
+
+class HizSiniri(SystemExit):
+    pass
+
+
+class Yavaslatici:
+
+    def __init__(self, rpm, max_ardisik=3):
+        self.aralik = 60.0 / rpm if rpm > 0 else 0.0
+        self.son = 0.0
+        self.ardisik = 0
+        self.max_ardisik = max_ardisik
+
+    def bekle(self):
+        """Iki GLM istegi arasinda en az 60/rpm saniye."""
+
+        kalan = self.son + self.aralik - time.time()
+
+        if kalan > 0:
+            time.sleep(kalan)
+
+        self.son = time.time()
+
+    def sonuc(self, hata):
+        """Her GLM cagrisindan sonra. 429 zincirinde durdurur."""
+
+        if not (hata or "").startswith("rate_limited"):
+            self.ardisik = 0
+            return
+
+        self.ardisik += 1
+
+        bilgi = dict(glm_client.last_rate_limit)
+
+        if bilgi.get("scope") == "day":
+            raise HizSiniri(
+                "\nDURDU: modelin GUNLUK kotasi doldu "
+                f"({bilgi.get('message')}).\n"
+                "Secenekler: yarin tekrar calistir, OpenRouter'a 10$ "
+                "kredi yukle (1000 istek/gun), ya da .env'de GLM_MODEL "
+                "/ GLM_API_URL'i baska bir servise cevir.\n"
+                "Kota gerektirmeyen: python tools/qa_seed.py --from-bench"
+            )
+
+        if self.ardisik >= self.max_ardisik:
+            raise HizSiniri(
+                f"\nDURDU: art arda {self.ardisik} hiz siniri hatasi "
+                f"({bilgi.get('scope')}: {bilgi.get('message')}).\n"
+                "Saglayici su an yogun. Birkac dakika sonra --rpm'i "
+                "dusurerek tekrar dene (ornegin --rpm 4). Eklenenler "
+                "korunur; ayni soru tekrar eklenmez."
+            )
+
+
 def belgelerden_uret(args):
 
     if not glm_client.is_enabled():
@@ -203,8 +279,28 @@ def belgelerden_uret(args):
         client, args.n * 3, args.min_chars, args.seed, belge=secili
     )
 
+    # 429 gelirse saglayicinin soyledigi sure kadar (en fazla
+    # --max-wait) bekleyip bir kez tekrar dene. Canli sohbette bu
+    # 0; orada kullaniciyi bekletmek yerine dogrulama atlaniyor.
+    glm_client.GLM_RATE_LIMIT_WAIT = args.max_wait
+
+    yavas = Yavaslatici(args.rpm)
+
+    # Makale: ornek bankasi degerlendirme setinden arindirilir
+    # (tam eslesme + QA-QA kosinus > 0.90). Burada uretim sirasinda.
+    DekontaminasyonFiltresi = _qa_decontam().DekontaminasyonFiltresi
+
+    dekon = DekontaminasyonFiltresi()
+
+    print(f"Dekontaminasyon: {len(dekon.kayitlar)} degerlendirme sorusuna "
+          f"> {dekon.esik} benzeyen ornek eklenmez.\n")
+
+    print(f"Hiz   : en fazla {args.rpm} GLM istegi/dk "
+          f"(~{args.rpm / 2:.0f} ornek/dk)\n")
+
     eklenen = 0
-    sayac = {"uretim": 0, "dogrulama": 0, "ekleme": 0, "tekrar_parent": 0}
+    sayac = {"uretim": 0, "dogrulama": 0, "ekleme": 0, "tekrar_parent": 0,
+             "sizinti": 0}
     gorulen_parent = set()
 
     for index, chunk in enumerate(adaylar, start=1):
@@ -225,7 +321,11 @@ def belgelerden_uret(args):
 
         context = context_metni(parent)
 
+        yavas.bekle()
+
         soru, cevap, hata = glm_soru_cevap(context)
+
+        yavas.sonuc(hata)
 
         if hata:
             sayac["uretim"] += 1
@@ -245,7 +345,18 @@ def belgelerden_uret(args):
                 print(f"  [{index}] - pipeline: {hata}")
                 continue
 
+        temiz, benzerlik, yakin = dekon.kontrol(soru, cevap)
+
+        if not temiz:
+            sayac["sizinti"] += 1
+            print(f"  [{index}] - sizinti: {yakin} ile benzerlik {benzerlik}")
+            continue
+
+        yavas.bekle()
+
         dogrulama = verifier.verify_answer(soru, context, cevap, kaynaklar)
+
+        yavas.sonuc(dogrulama.get("error"))
 
         guven = dogrulama.get("confidence")
 
@@ -296,6 +407,14 @@ def belgelerden_uret(args):
 # ============================================================
 
 def benchmarktan(args):
+
+    print(
+        "UYARI: Bu sorular benchmark/dataset.jsonl'dan geliyor. Ornek\n"
+        "bankasinda durduklari surece cevap dogrulugu olcumu SIZINTILI\n"
+        "olur (ThinkRetrieve makalesi: banka degerlendirme setinden\n"
+        "arindirilmali). Olcumden once:\n"
+        "  python tools/qa_decontam.py --drop-source benchmark --apply\n"
+    )
 
     dosyalar = sorted(
         glob.glob(os.path.join(BASE, "benchmark", "results.jsonl*")),
@@ -389,15 +508,27 @@ def main():
                         help="cevabi gercek sistem (T1) yazsin")
     parser.add_argument("--min-chars", type=int, default=250)
     parser.add_argument("--seed", type=int, default=int(time.time()) % 10000)
+    parser.add_argument("--rpm", type=float, default=8,
+                        help="dakikada en fazla GLM istegi (OpenRouter "
+                             "free: 20; guvenli: 8)")
+    parser.add_argument("--max-wait", type=float, default=90,
+                        help="429'da en fazla kac sn beklenip tekrar denensin")
     parser.add_argument("--dry-run", action="store_true",
                         help="ekleme yapmadan goster")
 
     args = parser.parse_args()
 
-    if args.from_bench:
-        benchmarktan(args)
-    else:
-        belgelerden_uret(args)
+    try:
+        if args.from_bench:
+            benchmarktan(args)
+        else:
+            belgelerden_uret(args)
+    except HizSiniri as exc:
+        print(exc)
+    except KeyboardInterrupt:
+        print("\nKullanici durdurdu. Eklenenler korunuyor.")
+
+    qa_memory.refresh()
 
     print()
     print(json.dumps(qa_memory.stats(), ensure_ascii=False, indent=2))

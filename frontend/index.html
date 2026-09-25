@@ -14,7 +14,7 @@
 
     <link
         rel="stylesheet"
-        href="style.css?v=3"
+        href="style.css?v=5"
     >
 
 </head>
@@ -66,6 +66,14 @@
             >
                 <span>⬆</span>
                 Belge Yükle
+            </button>
+
+            <button
+                class="nav-item"
+                data-page="memory"
+            >
+                <span>🧠</span>
+                Örnek Hafızası
             </button>
 
         </nav>
@@ -511,9 +519,233 @@
 
             </div>
 
+            <!-- MEMORY (ORNEK HAFIZASI) PAGE -->
+
+            <div
+                id="memoryPage"
+                class="page"
+            >
+
+                <div class="stats stats-4">
+
+                    <div class="stat-card">
+                        <div class="stat-icon">🧠</div>
+                        <div>
+                            <span>Toplam Örnek</span>
+                            <strong id="memTotal">-</strong>
+                        </div>
+                    </div>
+
+                    <div class="stat-card">
+                        <div class="stat-icon">🔁</div>
+                        <div>
+                            <span>Kullanılan Örnek</span>
+                            <strong id="memUsed">-</strong>
+                        </div>
+                    </div>
+
+                    <div class="stat-card">
+                        <div class="stat-icon">📈</div>
+                        <div>
+                            <span>Toplam Kullanım</span>
+                            <strong id="memUses">-</strong>
+                        </div>
+                    </div>
+
+                    <div class="stat-card">
+                        <div class="stat-icon">🎯</div>
+                        <div>
+                            <span>Benzerlik Eşiği</span>
+                            <strong id="memThreshold">-</strong>
+                        </div>
+                    </div>
+
+                </div>
+
+                <div id="memSources" class="mem-sources"></div>
+
+
+                <!-- BENZERLIK TESTI -->
+
+                <div class="panel mem-panel">
+
+                    <div class="panel-header">
+                        <div>
+                            <h3>Benzerlik Testi</h3>
+                            <p>
+                                Bir soru yazın; hafızadaki en yakın örnekler
+                                skorlarıyla listelenir. Eşiği geçenler sohbette
+                                ikinci turda kullanılır.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="mem-similar-form">
+                        <input
+                            id="memSimilarInput"
+                            class="mem-input"
+                            type="text"
+                            placeholder="Örn. kamu hukuku ile özel hukuk nasıl ayrılır"
+                        >
+                        <button id="memSimilarButton" class="primary-button">
+                            Test Et
+                        </button>
+                        <textarea
+                            id="memSimilarDraft"
+                            class="mem-textarea mem-draft"
+                            rows="2"
+                            placeholder="(İsteğe bağlı) Ara cevap — sohbette arama soru + ara cevap ile yapılır (QA–QA)"
+                        ></textarea>
+                    </div>
+
+                    <div id="memSimilarResults" class="mem-similar-results"></div>
+
+                </div>
+
+
+                <!-- ORNEK LISTESI -->
+
+                <div class="panel mem-panel">
+
+                    <div class="panel-header">
+                        <div>
+                            <h3>Örnekler</h3>
+                            <p id="memListInfo">
+                                Soru-cevap örnekleri (yöntem ve biçim rehberi)
+                            </p>
+                        </div>
+
+                        <div class="mem-header-actions">
+                            <button id="memApproveSelected" class="secondary-button" disabled>
+                                ✓ Seçilileri Onayla
+                            </button>
+                            <button id="memDeleteSelected" class="secondary-button" disabled>
+                                🗑 Seçilileri Sil
+                            </button>
+                            <button id="memNewButton" class="primary-button">
+                                ＋ Yeni Örnek
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="mem-toolbar">
+
+                        <input
+                            id="memSearch"
+                            class="mem-input"
+                            type="search"
+                            placeholder="Soru içinde ara..."
+                        >
+
+                        <select id="memSource" class="mem-select">
+                            <option value="">Tüm kaynaklar</option>
+                            <option value="verified">Doğrulanmış (GLM PASS)</option>
+                            <option value="manual">Elle eklenen</option>
+                            <option value="generated">Belgelerden üretilen</option>
+                            <option value="benchmark">Benchmark</option>
+                        </select>
+
+                        <select id="memStatus" class="mem-select">
+                            <option value="">Tüm durumlar</option>
+                            <option value="pending">Onay bekleyen</option>
+                            <option value="approved">Onaylı</option>
+                        </select>
+
+                        <select id="memSort" class="mem-select">
+                            <option value="newest">En yeni</option>
+                            <option value="oldest">En eski</option>
+                            <option value="most_used">En çok kullanılan</option>
+                            <option value="least_used">En az kullanılan</option>
+                            <option value="recently_used">Son kullanılan</option>
+                            <option value="confidence">Güven (yüksek → düşük)</option>
+                            <option value="relevance">Alaka (arama varken)</option>
+                        </select>
+
+                        <button id="memRefresh" class="secondary-button">
+                            ↻ Yenile
+                        </button>
+
+                    </div>
+
+                    <div class="table-wrapper">
+
+                        <table class="mem-table">
+
+                            <thead>
+                                <tr>
+                                    <th class="mem-check">
+                                        <input id="memSelectAll" type="checkbox">
+                                    </th>
+                                    <th>Soru</th>
+                                    <th>Kaynak</th>
+                                    <th>Güven</th>
+                                    <th>Kullanım</th>
+                                    <th>Son Kullanım</th>
+                                    <th>Eklenme</th>
+                                    <th>İşlem</th>
+                                </tr>
+                            </thead>
+
+                            <tbody id="memTable">
+                                <tr>
+                                    <td colspan="8" class="empty">Yükleniyor...</td>
+                                </tr>
+                            </tbody>
+
+                        </table>
+
+                    </div>
+
+                    <div class="mem-pagination">
+                        <button id="memPrev" class="secondary-button">‹ Önceki</button>
+                        <span id="memPageInfo">-</span>
+                        <button id="memNext" class="secondary-button">Sonraki ›</button>
+                    </div>
+
+                </div>
+
+            </div>
+
         </section>
 
     </main>
+
+</div>
+
+
+<!-- ORNEK DUZENLEME PENCERESI -->
+
+<div id="memModal" class="mem-modal hidden">
+
+    <div class="mem-modal-box">
+
+        <div class="mem-modal-header">
+            <h3 id="memModalTitle">Örnek</h3>
+            <button id="memModalClose" class="text-button">✕</button>
+        </div>
+
+        <label class="mem-label" for="memModalQuestion">Soru</label>
+        <textarea id="memModalQuestion" class="mem-textarea" rows="3"></textarea>
+
+        <label class="mem-label" for="memModalAnswer">Cevap</label>
+        <textarea id="memModalAnswer" class="mem-textarea" rows="10"></textarea>
+
+        <div id="memModalMeta" class="mem-meta"></div>
+
+        <p class="mem-note">
+            Örnekler bilgi kaynağı değildir: T1'e yalnızca benzer bir sorunun nasıl
+            yapılandırıldığını gösterir. Soruyu değiştirirseniz vektörü yeniden
+            hesaplanır.
+        </p>
+
+        <div class="mem-modal-actions">
+            <button id="memModalDelete" class="secondary-button mem-danger">Sil</button>
+            <span class="mem-spacer"></span>
+            <button id="memModalCancel" class="secondary-button">İptal</button>
+            <button id="memModalSave" class="primary-button">Kaydet</button>
+        </div>
+
+    </div>
 
 </div>
 
@@ -527,8 +759,8 @@
 </div>
 
 
-<script src="app.js?v=3"></script>
+<script src="app.js?v=5"></script>
 
 </body>
 
-</html>
+</html>

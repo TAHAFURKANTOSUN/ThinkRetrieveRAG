@@ -89,10 +89,27 @@ Kurallar:
 9. Sayfa numarası, içindekiler, modül tanıtımı, telif ya da
    yayın bilgisi hakkında SORU SORMA. Sadece konunun kendisiyle
    ilgili sor.
+10. İstenen ZORLUK düzeyine uy:
+    - kolay: tek bir tanım ya da tek bir olgu.
+    - orta : bir kuralın şartı, istisnası ya da prosedür adımı.
+    - zor  : birden fazla kural/şart/istisnanın BİRLİKTE
+             uygulanmasını, karşılaştırmayı ya da çok adımlı bir
+             çıkarımı gerektirsin (yine YALNIZCA metinden
+             cevaplanabilir olmalı). Metin buna izin vermiyorsa
+             "orta" üret ve zorluk alanına "orta" yaz.
+11. "altin_cevap": sorunun metne dayanan DOĞRU cevabı. 1-4 cümle,
+    kendi kelimelerinle, yalnızca metindeki bilgilerle; sayfa
+    numarası ya da "metinde" gibi ifadeler kullanma. Değerlendirme
+    bu cevaba göre yapılacak.
 
 SADECE şu JSON'u döndür:
 
-{"soru": "...", "tip": "kavram|madde|prosedur|tanim", "zorluk": "kolay|orta|zor"}"""
+{"soru": "...", "altin_cevap": "...", "tip": "kavram|madde|prosedur|tanim", "zorluk": "kolay|orta|zor"}"""
+
+
+# Zorluk katmanlari (makale: kazanc en zor sorularda; eski veri
+# setinde hic "zor" yoktu). Sirayla istenir.
+ZORLUK_DONGUSU = ("kolay", "orta", "zor", "orta", "zor")
 
 
 def temiz(text):
@@ -331,10 +348,29 @@ def chunk_cek(client, hedef, min_uzunluk, seed, belge=None):
     return secilen
 
 
-def soru_uret(chunk, tekrar=False):
-    """GLM ile tek bir soru uretir. Basarisizsa None doner."""
+def parent_metni(client, parent_id):
+    """Chunk'in parent metni (zor sorular icin daha genis baglam)."""
 
-    metin = temiz(chunk.get("text"))[:2500]
+    if not parent_id:
+        return ""
+
+    try:
+        response = client.search(
+            index=OPENSEARCH_INDEX,
+            body={"size": 1, "_source": ["text"],
+                  "query": {"term": {"chunk_id": parent_id}}},
+        )
+        hits = response["hits"]["hits"]
+        return hits[0]["_source"].get("text") or "" if hits else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def soru_uret(chunk, tekrar=False, hedef_zorluk=None, genis_metin=None):
+    """GLM ile tek bir soru + altin cevap uretir.
+    Basarisizsa (None, hata) doner."""
+
+    metin = temiz(genis_metin or chunk.get("text"))[:2500]
 
     belge = chunk.get("document_name") or "-"
     sayfa = chunk.get("page")
@@ -347,7 +383,9 @@ BÖLÜM: {bolum}
 METİN:
 {metin}
 
-Bu metinden cevaplanabilecek bir soru yaz."""
+İSTENEN ZORLUK: {hedef_zorluk or "orta"}
+
+Bu metinden cevaplanabilecek bir soru ve altın cevabını yaz."""
 
     if tekrar:
         kullanici += (
@@ -382,8 +420,14 @@ Bu metinden cevaplanabilecek bir soru yaz."""
             f"{NGRAM_N}-gram ortusme)"
         )
 
+    altin = temiz(obj.get("altin_cevap"))
+
+    if len(altin) < 15:
+        return None, "altin_cevap yok ya da cok kisa"
+
     return {
         "soru": soru,
+        "altin_cevap": altin,
         "tip": str(obj.get("tip") or "-")[:20],
         "zorluk": str(obj.get("zorluk") or "-")[:10],
         "ngram_ortusme": round(ortusme, 3),
@@ -498,11 +542,21 @@ def main():
 
     for index, chunk in enumerate(chunklar, start=1):
 
-        sonuc, error = soru_uret(chunk)
+        hedef = ZORLUK_DONGUSU[(index - 1) % len(ZORLUK_DONGUSU)]
+
+        # Zor/orta sorular icin parent metni (daha genis baglam)
+        genis = (
+            parent_metni(client, chunk.get("parent_id"))
+            if hedef != "kolay" else None
+        )
+
+        sonuc, error = soru_uret(chunk, hedef_zorluk=hedef, genis_metin=genis)
 
         # Kopyalama yuzunden reddedildiyse bir kez daha dene
         if sonuc is None and error and "kopyalama" in error:
-            sonuc, error = soru_uret(chunk, tekrar=True)
+            sonuc, error = soru_uret(
+                chunk, tekrar=True, hedef_zorluk=hedef, genis_metin=genis
+            )
 
         if sonuc is None:
             hatalar += 1
@@ -512,6 +566,7 @@ def main():
         kayitlar.append({
             "id": f"q{len(kayitlar) + 1:04d}",
             "soru": sonuc["soru"],
+            "altin_cevap": sonuc["altin_cevap"],
             "tip": sonuc["tip"],
             "zorluk": sonuc["zorluk"],
             "beklenen_chunk_id": chunk.get("chunk_id"),
@@ -551,7 +606,7 @@ def main():
         writer = csv.DictWriter(
             f,
             fieldnames=[
-                "id", "keep", "soru", "tip", "zorluk",
+                "id", "keep", "soru", "altin_cevap", "tip", "zorluk",
                 "beklenen_belge", "beklenen_sayfa",
                 "beklenen_bolum", "ngram_ortusme",
                 "kaynak_metin", "beklenen_chunk_id",
@@ -601,7 +656,7 @@ def main():
     print("SIRADAKI ADIM - elle dogrulama:")
     print()
     print("  1. dataset_review.csv'yi LibreOffice/Excel'de ac")
-    print("  2. Her soruyu kaynak_metin ile karsilastir")
+    print("  2. Her soruyu ve altin_cevap'i kaynak_metin ile karsilastir")
     print("  3. Kotu/belirsiz sorularin 'keep' hucresini 0 yap")
     print("  4. Kaydet (CSV olarak)")
     print("  5. python tools/bench_run.py")

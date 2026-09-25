@@ -229,6 +229,11 @@ class QAExampleRequest(BaseModel):
 
     answer: str = Field(min_length=20, max_length=8000)
 
+
+class QADeleteRequest(BaseModel):
+
+    ids: list[str] = Field(min_length=1, max_length=500)
+
 # ============================================================
 # CONTEXT LIMITLERI
 # ============================================================
@@ -721,10 +726,15 @@ def verify_and_finalize(
 # Ornekler YONTEM/BICIM rehberi; olgular yalnizca CONTEXT'ten.
 
 
-def find_examples(query):
-    """Benzer ornekleri doner; hata/kapali -> []."""
+def find_examples(query, draft=None, exclude_ids=None):
+    """Benzer ornekleri doner; hata/kapali -> [].
 
-    examples = qa_memory.find_similar(query)
+    QA modunda sorgu = soru + ara cevap (makale Eq. 5).
+    """
+
+    examples = qa_memory.find_similar(
+        query, draft=draft, exclude_ids=exclude_ids
+    )
 
     logger.info(
         "[QA] benzer ornek=%s%s",
@@ -738,59 +748,123 @@ def find_examples(query):
     return examples
 
 
-def refine_answer(query, context, draft_answer, examples):
-    """Ara cevabi benzer orneklerle gozden gecirtir.
+def refine_step(query, context, current_answer, examples):
+    """Tek bir "ornege bak -> tekrar kontrol et" adimi.
 
-    Doner: (son_cevap, bilgi)
-    T1 hata verirse ara cevap aynen doner - akis cokmez.
+    examples bos ise makaledeki TTS (orneksiz yeniden kontrol).
+    Doner: (yeni_cevap | None, kullanilan_ornekler, hata | None,
+            ana_noktalar)
     """
-
-    info = {
-        "refined": False,
-        "examples": [],
-    }
-
-    if not examples or not (draft_answer or "").strip():
-        return draft_answer, info
 
     messages, used = qa_memory.build_refine_messages(
         query,
         context,
-        draft_answer,
+        current_answer,
         examples,
         system_prompt=SYSTEM_PROMPT,
     )
-
-    info["examples"] = qa_memory.public_examples(used)
 
     try:
 
         result = chat_with_t1(messages=messages, temperature=0.2)
 
-        refined = (result.get("content") or "").strip()
+        raw = (result.get("content") or "").strip()
 
     except T1Error as exc:
 
         logger.error("[QA] son cevap uretilemedi: %s", exc)
 
-        info["refine_error"] = str(exc)[:200]
+        return None, used, str(exc)[:200], ""
 
-        return draft_answer, info
+    cevap, noktalar = qa_memory.parse_refined(raw)
 
-    if not refined:
+    if not cevap:
+        return None, used, "empty", ""
 
-        info["refine_error"] = "empty"
+    return cevap, used, None, noktalar
 
-        return draft_answer, info
 
-    logger.info("[QA] son cevap %s ornekle uretildi", len(used))
+def thinkretrieve(query, context, draft_answer):
+    """Ara cevap -> benzer ornek -> son cevap dongusu (generator).
 
-    info["refined"] = True
+    Makaledeki gibi her adimda: guncel cevap (ara cevap) ile arama,
+    daha once verilmis ornekler dislanir, en fazla QA_MAX_STEPS adim.
+    Esigi gecen ornek yoksa dongu biter (ek gecikme yok).
 
-    if DEBUG_RAG:
+    Uretilen olaylar:
+        ("examples", adim, ornekler)
+        ("answer",   adim, cevap)
+        ("error",    adim, mesaj)
+        ("done",     bilgi, son_cevap)   # her zaman son olay
+    """
+
+    info = {"refined": False, "examples": [], "steps": 0}
+
+    current = draft_answer
+    kullanilan = []
+
+    if not (draft_answer or "").strip():
+        yield ("done", info, current)
+        return
+
+    for adim in range(1, qa_memory.QA_MAX_STEPS + 1):
+
+        examples = find_examples(query, current, exclude_ids=kullanilan)
+
+        if not examples:
+            break
+
+        yield ("examples", adim, examples[:qa_memory.QA_MAX_EXAMPLES])
+
+        yeni, used, hata, noktalar = refine_step(
+            query, context, current, examples
+        )
+
+        if hata:
+            info["refine_error"] = hata
+            yield ("error", adim, hata)
+            break
+
+        ids = [e.get("qa_id") for e in used if e.get("qa_id")]
+
+        kullanilan.extend(ids)
+
+        # Admin paneli: hangi ornekler gercekten ise yariyor
+        qa_memory.record_usage(ids)
+
+        info["refined"] = True
+        info["steps"] = adim
+        info["examples"].extend(qa_memory.public_examples(used))
+
+        if DEBUG_RAG:
+            info.setdefault("key_points", []).append(noktalar)
+
+        logger.info("[QA] adim %s: %s ornekle son cevap", adim, len(used))
+
+        current = yeni
+
+        yield ("answer", adim, current)
+
+    if DEBUG_RAG and info["refined"]:
         info["draft_answer"] = draft_answer
 
-    return refined, info
+    yield ("done", info, current)
+
+
+def refine_answer(query, context, draft_answer, examples=None):
+    """Blocking kullanim: dongunun son cevabi. (examples artik
+    kullanilmiyor; her adim kendi aramasini yapar.)
+
+    Doner: (son_cevap, bilgi)
+    """
+
+    answer, info = draft_answer, {"refined": False, "examples": []}
+
+    for olay in thinkretrieve(query, context, draft_answer):
+        if olay[0] == "done":
+            info, answer = olay[1], olay[2]
+
+    return answer, info
 
 
 def remember_answer(query, answer, verification, sources):
@@ -824,9 +898,12 @@ def public_qa(info, stored=False):
         return None
 
     out = {
+        "steps": info.get("steps", 0),
         "refined": bool(info.get("refined")),
         "examples": info.get("examples") or [],
         "stored": bool(stored),
+        # Otomatik eklenenler admin onayina kadar kullanilmaz
+        "stored_pending": bool(stored) and not qa_memory.QA_AUTO_APPROVE,
     }
 
     if info.get("refine_error"):
@@ -887,9 +964,7 @@ def chat(
     # Benzer orneklerle son cevap (yoksa ara cevap aynen kalir)
     # --------------------------------------------------------
 
-    answer, qa_info = refine_answer(
-        query, context, draft_answer, find_examples(query)
-    )
+    answer, qa_info = refine_answer(query, context, draft_answer)
 
     # --------------------------------------------------------
     # GLM dogrulama katmani
@@ -1019,46 +1094,57 @@ def chat_event_stream(query, top_k):
         answer = draft_answer
         qa_info = {"refined": False, "examples": []}
 
-        examples = find_examples(query) if draft_answer else []
+        for olay in thinkretrieve(query, context, draft_answer):
 
-        if examples:
+            tur = olay[0]
 
-            yield _sse({
-                "type": "examples",
-                "examples": qa_memory.public_examples(
-                    examples[:qa_memory.QA_MAX_EXAMPLES]
-                ),
-            })
+            if tur == "examples":
 
-            yield _sse({
-                "type": "status",
-                "message": (
-                    f"Ara cevap {min(len(examples), qa_memory.QA_MAX_EXAMPLES)} "
-                    "benzer örnekle gözden geçiriliyor..."
-                ),
-            })
-
-            answer, qa_info = refine_answer(
-                query, context, draft_answer, examples
-            )
-
-            if qa_info.get("refined") and answer.strip() != draft_answer.strip():
+                _, adim, ornekler = olay
 
                 yield _sse({
-                    "type": "replace",
-                    "content": answer,
-                    "reason": "refine",
+                    "type": "examples",
+                    "step": adim,
+                    "examples": qa_memory.public_examples(ornekler),
                 })
 
-            elif qa_info.get("refine_error"):
+                yield _sse({
+                    "type": "status",
+                    "message": (
+                        f"Ara cevap {len(ornekler)} benzer örnekle "
+                        "gözden geçiriliyor"
+                        + (f" (adım {adim})..." if adim > 1 else "...")
+                    ),
+                })
+
+            elif tur == "answer":
+
+                _, adim, yeni = olay
+
+                if yeni.strip() != answer.strip():
+
+                    yield _sse({
+                        "type": "replace",
+                        "content": yeni,
+                        "reason": "refine",
+                        "step": adim,
+                    })
+
+                answer = yeni
+
+            elif tur == "error":
 
                 yield _sse({
                     "type": "status",
                     "message": (
                         "Örneklerle gözden geçirme başarısız; "
-                        "ara cevap kullanılıyor."
+                        "son geçerli cevap kullanılıyor."
                     ),
                 })
+
+            elif tur == "done":
+
+                qa_info, answer = olay[1], olay[2]
 
         stored = False
 
@@ -1445,29 +1531,117 @@ def qa_stats():
     return qa_memory.stats()
 
 
+# Admin paneli (frontend "Örnek Hafızası" sekmesi).
+# DIKKAT: kimlik dogrulama yok - proje localhost'ta calisiyor.
+# ngrok vb. ile disari acilirsa bu uclar herkese acik olur.
+
+def _qa_hata(exc):
+    return HTTPException(status_code=exc.status, detail=str(exc))
+
+
+@app.get("/api/v1/qa")
+def qa_list(
+    q: str = "",
+    source: str = "",
+    sort: str = "newest",
+    page: int = 1,
+    size: int = 25,
+    status: str = "",
+):
+    """Ornekleri listeler (arama, kaynak/durum filtresi, siralama)."""
+
+    try:
+        return qa_memory.list_examples(
+            q, source or None, sort, page, size, status or None
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[QA] liste hatasi: %r", exc)
+        raise HTTPException(500, "Örnekler listelenemedi.")
+
+
+@app.get("/api/v1/qa/similar")
+def qa_similar(q: str, k: int = 10, draft: str = ""):
+    """Benzerlik testi: esik uygulanmadan en yakin ornekler.
+
+    draft verilirse QA modunda sorgu soru + ara cevap olur
+    (canli sohbetteki gibi).
+    """
+
+    if len(q.strip()) < 3:
+        raise HTTPException(400, "Soru çok kısa.")
+
+    return qa_memory.similar_for_admin(
+        q, k=max(1, min(k, 50)), draft=draft or None
+    )
+
+
+@app.get("/api/v1/qa/{qa_id}")
+def qa_get(qa_id: str):
+
+    try:
+        return qa_memory.get_example(qa_id)
+    except qa_memory.QAError as exc:
+        raise _qa_hata(exc)
+
+
 @app.post("/api/v1/qa")
 def qa_add(request: QAExampleRequest):
-    """Arayuzden onaylanan bir soru-cevabi hafizaya ekler.
+    """Yeni ornek (admin paneli ya da sohbetteki onay dugmesi).
 
     Ornekler yalnizca yontem/bicim rehberi oldugu icin (olgular
     her zaman CONTEXT'ten gelir) elle eklenen kayit bilgi
-    kaynagi olarak kullanilmaz.
+    kaynagi olarak kullanilmaz. Ayni soru varsa 409.
     """
 
-    ok, detail = qa_memory.add_example(
-        request.question,
-        request.answer,
-        source=qa_memory.SOURCE_MANUAL,
-        refresh=True,
-    )
+    try:
+        qa_id = qa_memory.create_example(request.question, request.answer)
+    except qa_memory.QAError as exc:
+        raise _qa_hata(exc)
 
-    if not ok:
-        raise HTTPException(
-            status_code=500 if detail != "too_short" else 400,
-            detail="Örnek eklenemedi.",
+    return {"status": "success", "qa_id": qa_id}
+
+
+@app.put("/api/v1/qa/{qa_id}")
+def qa_update(qa_id: str, request: QAExampleRequest):
+    """Soru/cevabi duzenler. Soru degisirse qa_id de degisir."""
+
+    try:
+        return qa_memory.update_example(
+            qa_id, request.question, request.answer
         )
+    except qa_memory.QAError as exc:
+        raise _qa_hata(exc)
 
-    return {"status": "success", "qa_id": detail}
+
+@app.delete("/api/v1/qa/{qa_id}")
+def qa_delete(qa_id: str):
+
+    deleted = qa_memory.delete_examples([qa_id])
+
+    if not deleted:
+        raise HTTPException(404, "Örnek bulunamadı.")
+
+    return {"status": "success", "deleted": deleted}
+
+
+@app.post("/api/v1/qa/approve")
+def qa_approve(request: QADeleteRequest):
+    """Onay bekleyen (otomatik eklenen) ornekleri onaylar."""
+
+    return {
+        "status": "success",
+        "approved": qa_memory.approve_examples(request.ids),
+    }
+
+
+@app.post("/api/v1/qa/delete")
+def qa_delete_many(request: QADeleteRequest):
+    """Secili ornekleri toplu siler."""
+
+    return {
+        "status": "success",
+        "deleted": qa_memory.delete_examples(request.ids),
+    }
 
 
 # ============================================================

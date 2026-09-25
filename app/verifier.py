@@ -530,6 +530,10 @@ def verify_answer(query, context, draft_answer, sources):
             status = "truncated"
         elif error == "invalid_json":
             status = "invalid_json"
+        elif str(error or "").startswith("rate_limited"):
+            # Servis ayakta ama kota/yogunluk. "Ulasilamadi" demek
+            # yaniltiyordu; cozumu farkli (bekle ya da model degistir).
+            status = "rate_limited"
         else:
             status = "unavailable"
 
@@ -743,6 +747,86 @@ Kurallar:
     messages.append({"role": "user", "content": revision_prompt})
 
     return messages
+
+
+# ============================================================
+# ALTIN CEVABA GORE DOGRULUK (benchmark)
+# ============================================================
+# ThinkRetrieve makalesi yontemleri altin cevaba gore DOGRULUK ile
+# karsilastiriyor. Hukuk cevaplari serbest metin oldugu icin tam
+# eslesme yerine GLM hakem olarak kullaniliyor. Grounding judge'dan
+# (verify_answer) ayri: o "context'e dayaniyor mu"ya bakar, bu
+# "dogru cevap mi"ya.
+
+GRADE_SYSTEM_PROMPT = """Sen bir sınav değerlendiricisisin. Bir soruya verilen
+CEVAP'ı, uzmanın yazdığı ALTIN CEVAP ile karşılaştır.
+
+Kurallar:
+1. CEVAP, altın cevabın ana bilgisini (kural, şart, sonuç, sayı,
+   süre, kurum vb.) doğru veriyorsa DOĞRUDUR; ifade farkı önemsizdir.
+2. Ana bilgi eksik, yanlış ya da altın cevapla çelişkiliyse YANLIŞTIR.
+3. CEVAP ek bilgi içeriyorsa, bu bilgi altın cevapla çelişmedikçe
+   doğruluğu etkilemez.
+4. "Belgelerde bilgi yok" gibi kaçamak cevaplar YANLIŞTIR.
+5. Kendi bilgini kullanma; yalnızca altın cevaba göre karar ver.
+
+SADECE şu JSON'u döndür:
+{"dogru": true, "puan": 0.0, "gerekce": "..."}
+puan: 0-1 arası, altın cevabın ne kadarının karşılandığı."""
+
+GRADE_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "dogru": {"type": "boolean"},
+        "puan": {"type": "number", "minimum": 0, "maximum": 1},
+        "gerekce": {"type": "string"},
+    },
+    "required": ["dogru", "puan", "gerekce"],
+    "additionalProperties": False,
+}
+
+
+def grade_against_gold(question, gold_answer, answer):
+    """Doner: {"dogru": bool|None, "puan": float|None,
+               "gerekce": str, "durum": "ok"|hata}
+
+    GLM yoksa / cevap bossa dogru=None (olcumden dislanir).
+    """
+
+    if not (gold_answer or "").strip():
+        return {"dogru": None, "puan": None, "gerekce": "", "durum": "altin_yok"}
+
+    if not (answer or "").strip():
+        return {"dogru": False, "puan": 0.0, "gerekce": "bos cevap",
+                "durum": "ok"}
+
+    if not glm_client.is_enabled():
+        return {"dogru": None, "puan": None, "gerekce": "",
+                "durum": "not_configured"}
+
+    ok, parsed, error = glm_client.chat_json(
+        [
+            {"role": "system", "content": GRADE_SYSTEM_PROMPT},
+            {"role": "user", "content": (
+                f"SORU:\n{question}\n\n"
+                f"ALTIN CEVAP:\n{_truncate(gold_answer, 2000)}\n\n"
+                f"CEVAP:\n{_truncate(answer, GLM_MAX_ANSWER_CHARS)}"
+            )},
+        ],
+        schema=GRADE_JSON_SCHEMA,
+        temperature=0.0,
+    )
+
+    if not ok or not isinstance(parsed, dict) or "dogru" not in parsed:
+        return {"dogru": None, "puan": None, "gerekce": "",
+                "durum": error or "invalid_json"}
+
+    return {
+        "dogru": _as_bool(parsed.get("dogru"), False),
+        "puan": _as_float(parsed.get("puan")),
+        "gerekce": str(parsed.get("gerekce") or "")[:300],
+        "durum": "ok",
+    }
 
 
 # ============================================================

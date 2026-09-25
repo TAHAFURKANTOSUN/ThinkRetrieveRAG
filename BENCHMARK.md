@@ -148,3 +148,57 @@ Ablasyon (vector-only vs hibrit, reranker'lı vs reranker'sız)
 istemedin ama altyapı hazır: `.env`'de `HYBRID_ENABLED=false`
 yapıp `bench_run.py`'yi tekrar çalıştırırsan iki `summary.json`
 karşılaştırılabilir.
+
+
+## ThinkRetrieve karşılaştırması (cevap doğruluğu)
+
+Makaledeki (arXiv:2608.10928, Tablo 1) düzen: aynı soru, aynı retrieval ve aynı
+bağlamla beş mod; her biri **altın cevaba göre** GLM hakemiyle doğru/yanlış.
+
+| Mod | Ne yapar |
+|---|---|
+| `st` | Tek tur (bugünkü ara cevap) |
+| `tts` | Örneksiz ikinci tur: "tekrar kontrol et" |
+| `sicl` | 3 benzer örnek **ilk** istekte, tek tur |
+| `rand` | Rastgele örnekle ikinci tur |
+| `tr` | Benzer örnekle ikinci tur (ThinkRetrieve; QA–QA, `QA_MAX_STEPS`) |
+
+Hazırlık (bir kez):
+
+```bash
+python tools/bench_generate.py --doc "..." --n 100   # altın cevaplı, zorluk katmanlı yeni set
+#   ya da eski sete ekle:
+python tools/bench_gold.py --drop-noise              # altın cevap + kapak/içindekiler sorularını ele
+#   dataset_review.csv'de altin_cevap sütununu gözden geçir
+python tools/qa_decontam.py --drop-source benchmark --apply   # örnek bankasını arındır
+python tools/qa_decontam.py                          # denetim tablosu (max < 0.90 olmalı)
+```
+
+Koşu:
+
+```bash
+python tools/bench_run.py --modes tts,sicl,rand,tr --limit 20   # önce küçük
+python tools/bench_run.py --modes tts,sicl,rand,tr              # tamamı
+```
+
+Maliyet: soru başına 5 T1 çağrısı (~5 dk T4'te) + 5 GLM puanlaması + 1 GLM
+doğrulaması. 56 soru ≈ 4–5 saat; `--resume` ile kaldığı yerden devam eder.
+
+Çıktı (`summary.json` → `modlar`):
+
+- **dogruluk**: mod başına %.
+- **karsilastirma**: `st→tr`, `tts→tr`, `rand→tr`… için yardım/zarar sayıları ve
+  kesin McNemar p (makale Ek F).
+- **zorluk**: kolay/orta/zor kırılımı (makalede kazanç zor sorularda).
+- **esik_taramasi**: `tr` eşiksiz koşulur, ilk örneğin benzerliği kaydedilir;
+  0.40–0.80 eşikleri için doğruluk ve ikinci turun tetiklenme oranı
+  simüle edilir → `QA_MIN_SIMILARITY` seçimi.
+
+**Okuma:** `tr`, `tts`'i ve `rand`'i geçmiyorsa kazanç örneklerden değil, ikinci
+bir "kontrol et" turundan ya da şanstan geliyordur. Bu durumda örnek hafızası
+yerine yalnızca `tts` benzeri bir ikinci tur yeterli olabilir.
+
+**Sızıntı koruması:** koşu sırasında `benchmark` kaynaklı örnekler otomatik
+dışlanır (`--allow-leak` ile kapatılır) ve her soru kendi kimliğiyle eşleşen
+örneği göremez. Parafrazlara karşı koruma `qa_decontam.py`'dir.
+

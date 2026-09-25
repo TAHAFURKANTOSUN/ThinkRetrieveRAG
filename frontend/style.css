@@ -1447,3 +1447,322 @@ td {
 
     color: #92400e;
 }
+
+
+/* ============================================================
+   ORNEK HAFIZASI (admin)
+   ============================================================ */
+
+.stats-4 {
+    grid-template-columns: repeat(4, 1fr);
+}
+
+.mem-sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: -10px 0 20px;
+}
+
+.mem-panel {
+    margin-bottom: 22px;
+}
+
+.mem-header-actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+
+.mem-toolbar,
+.mem-similar-form {
+    display: flex;
+    gap: 10px;
+    padding: 14px 22px;
+    border-bottom: 1px solid #f1f5f9;
+    flex-wrap: wrap;
+}
+
+.mem-input,
+.mem-select,
+.mem-textarea {
+    border: 1px solid #d1d5db;
+    border-radius: 7px;
+    padding: 9px 12px;
+    font: inherit;
+    font-size: 13px;
+    background: white;
+}
+
+.mem-input {
+    flex: 1;
+    min-width: 220px;
+}
+
+.mem-input:focus,
+.mem-select:focus,
+.mem-textarea:focus {
+    outline: 2px solid #bfdbfe;
+    border-color: #2563eb;
+}
+
+.mem-table td {
+    vertical-align: top;
+}
+
+.mem-check {
+    width: 36px;
+}
+
+.mem-question {
+    max-width: 520px;
+}
+
+.mem-q {
+    text-align: left;
+    color: #1f2937;
+    font: inherit;
+    font-weight: 600;
+    line-height: 1.45;
+}
+
+.mem-q:hover {
+    color: #2563eb;
+}
+
+.mem-docs {
+    font-size: 11px;
+    color: #9ca3af;
+    margin-top: 4px;
+}
+
+.mem-actions {
+    white-space: nowrap;
+}
+
+.mem-actions .text-button + .text-button {
+    margin-left: 10px;
+}
+
+.mem-danger-text {
+    color: #b91c1c;
+}
+
+.mem-answer-row td {
+    border-top: 0;
+    padding-top: 0;
+}
+
+.mem-answer {
+    background: #f9fafb;
+    border: 1px solid #f1f5f9;
+    border-radius: 8px;
+    padding: 12px 14px;
+    white-space: pre-wrap;
+    line-height: 1.55;
+    color: #374151;
+}
+
+.mem-source {
+    display: inline-block;
+    padding: 4px 9px;
+    border-radius: 20px;
+    font-size: 11px;
+    background: #f3f4f6;
+    color: #374151;
+}
+
+.mem-source-verified { background: #dcfce7; color: #166534; }
+.mem-source-manual { background: #fef3c7; color: #92400e; }
+.mem-source-generated { background: #dbeafe; color: #1d4ed8; }
+.mem-source-benchmark { background: #ede9fe; color: #5b21b6; }
+
+.mem-hint {
+    font-size: 12px;
+    color: #6b7280;
+}
+
+.mem-similar-results {
+    padding: 6px 22px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.mem-similar-results > .mem-hint {
+    padding-top: 8px;
+}
+
+.mem-sim {
+    display: flex;
+    gap: 16px;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    padding: 12px 14px;
+}
+
+.mem-sim-pass {
+    border-color: #86efac;
+    background: #f0fdf4;
+}
+
+.mem-sim-score {
+    width: 110px;
+    flex-shrink: 0;
+}
+
+.mem-sim-score strong {
+    font-size: 16px;
+}
+
+.mem-bar {
+    position: relative;
+    height: 6px;
+    background: #e5e7eb;
+    border-radius: 3px;
+    margin-top: 6px;
+}
+
+.mem-bar-fill {
+    height: 100%;
+    background: #2563eb;
+    border-radius: 3px;
+}
+
+.mem-bar-mark {
+    position: absolute;
+    top: -3px;
+    width: 2px;
+    height: 12px;
+    background: #dc2626;
+}
+
+.mem-sim-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.mem-sim-body .text-button {
+    margin-left: 8px;
+    font-size: 12px;
+}
+
+.mem-sim-q {
+    font-weight: 600;
+}
+
+.mem-sim-a {
+    font-size: 12px;
+    color: #6b7280;
+    white-space: pre-wrap;
+}
+
+.mem-pagination {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 22px;
+    border-top: 1px solid #f1f5f9;
+    font-size: 13px;
+    color: #6b7280;
+}
+
+.mem-pagination button:disabled,
+.mem-header-actions button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.mem-modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(17, 24, 39, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    padding: 20px;
+}
+
+.mem-modal.hidden {
+    display: none;
+}
+
+.mem-modal-box {
+    background: white;
+    border-radius: 14px;
+    width: min(760px, 100%);
+    max-height: 92vh;
+    overflow-y: auto;
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.mem-modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+}
+
+.mem-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #374151;
+    margin-top: 6px;
+}
+
+.mem-textarea {
+    width: 100%;
+    resize: vertical;
+    line-height: 1.5;
+}
+
+.mem-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-size: 11px;
+    color: #6b7280;
+    margin-top: 6px;
+}
+
+.mem-note {
+    font-size: 11px;
+    color: #9ca3af;
+    margin-top: 4px;
+}
+
+.mem-modal-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 12px;
+    align-items: center;
+}
+
+.mem-spacer {
+    flex: 1;
+}
+
+.mem-danger {
+    color: #b91c1c;
+    border-color: #fecaca;
+}
+
+@media (max-width: 1100px) {
+    .stats-4 {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+
+.mem-draft {
+    flex-basis: 100%;
+    font-size: 12px;
+}
