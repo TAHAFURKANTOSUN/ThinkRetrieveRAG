@@ -47,12 +47,24 @@ Ayrıntılı adımlar, Kaggle notebook sırası ve sorun giderme için
 ## Testler
 
 ```bash
-python -m tests.test_chunking          # chunking regresyonları   34 kontrol
-python -m tests.test_bench_metrics     # ölçüm doğruluğu          31 kontrol
-python -m tests.test_hybrid            # hibrit retrieval         37 kontrol
+bash tests/run_all.sh                  # hepsi (sahte GLM'i kendisi başlatır)
 ```
 
-Üçü de dış servis gerektirmez — OpenSearch, T1 ve GLM olmadan çalışır.
+| Takım | Kapsam | Kontrol |
+|---|---|---|
+| `tests.test_chunking` | chunking regresyonları | 58 |
+| `tests.test_hybrid` | hibrit retrieval, RRF | 37 |
+| `tests.test_bench_metrics` | ölçüm doğruluğu | 31 |
+| `tests.test_clients` | T1 streaming + reranker istemcisi: retry, kesik akış, geri düşüm | 85 |
+| `tests.test_documents` | parser → servis → OpenSearch yazımı → yükleme API'si | 86 |
+| `tests.test_qa_memory` | örnek hafızası, ara cevap → son cevap, admin API | 110 |
+| `tests.test_verifier` | GLM doğrulama (sahte GLM, `:9100`) | 89 |
+| `tests.test_thinkretrieve` | McNemar, mod koşusu, dekontaminasyon | 47 |
+
+Tek tek: `python -m tests.<takım>`. Hiçbiri OpenSearch, T1, reranker ya da
+gerçek GLM istemez; `test_verifier` için önce
+`python -m uvicorn tests.mock_glm:app --port 9100` gerekir (`run_all.sh`
+bunu kendisi yapar).
 
 ## Yapı
 
