@@ -53,12 +53,12 @@ bash tests/run_all.sh                  # hepsi (sahte GLM'i kendisi başlatır)
 | Takım | Kapsam | Kontrol |
 |---|---|---|
 | `tests.test_chunking` | chunking regresyonları | 58 |
-| `tests.test_hybrid` | hibrit retrieval, RRF | 37 |
+| `tests.test_hybrid` | hibrit retrieval, RRF | 44 |
 | `tests.test_bench_metrics` | ölçüm doğruluğu | 31 |
-| `tests.test_clients` | T1 streaming + reranker istemcisi: retry, kesik akış, geri düşüm | 85 |
-| `tests.test_documents` | parser → servis → OpenSearch yazımı → yükleme API'si | 86 |
-| `tests.test_qa_memory` | örnek hafızası, ara cevap → son cevap, admin API | 110 |
-| `tests.test_verifier` | GLM doğrulama (sahte GLM, `:9100`) | 89 |
+| `tests.test_clients` | T1 streaming + reranker istemcisi: retry, kesik akış, geri düşüm | 93 |
+| `tests.test_documents` | parser → servis → OpenSearch yazımı → yükleme API'si | 92 |
+| `tests.test_qa_memory` | örnek hafızası, ara cevap → son cevap, admin API | 131 |
+| `tests.test_verifier` | GLM doğrulama (sahte GLM, `:9100`) | 92 |
 | `tests.test_thinkretrieve` | McNemar, mod koşusu, dekontaminasyon | 47 |
 
 Tek tek: `python -m tests.<takım>`. Hiçbiri OpenSearch, T1, reranker ya da

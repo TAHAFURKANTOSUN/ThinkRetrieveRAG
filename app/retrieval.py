@@ -203,6 +203,8 @@ SOURCE_FIELDS = [
 #
 # Listeye ekleme yaparken hem buyuk harf hem Turkce I/i
 # varyantini dusun; eslesme buyuk/kucuk harf duyarsiz.
+# Gunluk bir kelimeyle cakisan kisaltmalar asagidaki
+# AMBIGUOUS_ABBREVIATIONS'a girer.
 LAW_ABBREVIATIONS = (
     "TCK",     # Turk Ceza Kanunu
     "TMK",     # Turk Medeni Kanunu
@@ -219,18 +221,31 @@ LAW_ABBREVIATIONS = (
     "KVKK",    # Kisisel Verilerin Korunmasi Kanunu
     "VUK",     # Vergi Usul Kanunu
     "KMK",     # Kat Mulkiyeti Kanunu
-    "İK",      # Is Kanunu
-    "IK",
-    "AY",      # Anayasa
     "CGTİHK",  # Ceza ve Guvenlik Tedbirlerinin Infazi
     "CGTIHK",
     "SPK",     # Sermaye Piyasasi Kanunu
     "FSEK",    # Fikir ve Sanat Eserleri Kanunu
 )
 
-_ABBREV_ALT = "|".join(
-    re.escape(a) for a in sorted(LAW_ABBREVIATIONS, key=len, reverse=True)
+# Yalnizca BUYUK harfle yazilinca kisaltma sayilanlar.
+# Buyuk/kucuk duyarsiz eslesmede "6 ay 10 gun hapis" ->
+# ['ay', '10'] cikiyor ve her belgede gecen "ay" ile "10"'a
+# ARTICLE_BOOST uygulaniyordu.
+AMBIGUOUS_ABBREVIATIONS = (
+    "AY",      # Anayasa   (ay = takvim ayi)
+    "İK",      # Is Kanunu
+    "IK",
 )
+
+
+def _alternation(abbreviations):
+    return "|".join(
+        re.escape(a) for a in sorted(abbreviations, key=len, reverse=True)
+    )
+
+
+_ABBREV_ALT = _alternation(LAW_ABBREVIATIONS)
+_AMBIGUOUS_ALT = _alternation(AMBIGUOUS_ABBREVIATIONS)
 
 _ARTICLE_PATTERNS = [
     # "madde 5", "madde 5/2", "md. 12", "m.5"
@@ -248,6 +263,11 @@ _ARTICLE_PATTERNS = [
     re.compile(
         rf"(?<![A-Za-zÇĞİÖŞÜçğıöşü])({_ABBREV_ALT})\s*(?:m\.?|madde)?\s*(\d+)\b",
         re.IGNORECASE,
+    ),
+    # "AY 10", "İK m. 25" - harf duyarli (bkz. AMBIGUOUS_ABBREVIATIONS)
+    re.compile(
+        rf"(?<![A-Za-zÇĞİÖŞÜçğıöşü])({_AMBIGUOUS_ALT})"
+        r"\s*(?:m\.?|[Mm]adde)?\s*(\d+)\b",
     ),
     # "6098 sayili"
     re.compile(

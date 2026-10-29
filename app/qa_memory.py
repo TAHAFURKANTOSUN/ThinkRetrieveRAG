@@ -43,6 +43,8 @@ import unicodedata
 
 from dotenv import load_dotenv
 
+from app.text_utils import clip_at_word
+
 
 load_dotenv()
 
@@ -259,8 +261,12 @@ def qa_id_for(question):
     ).hexdigest()[:32]
 
 
+# Atif satiri: "Kaynak: ...", "**Kaynaklar:**", tek basina "Kaynakça".
+# Kelime siniri ve iki nokta sart: eskiden "Kaynaklarda belirtildigi
+# uzere ..." gibi icerik cumleleri de satiriyla siliniyordu.
 _ATIF_SATIRI = re.compile(
-    r"^\s*[-*•]?\s*\**\s*(kaynak(lar)?|kaynakça)\s*:?\**.*$",
+    r"^\s*[-*•]?\s*\**\s*(?:kaynak(?:lar)?|kaynakça)\b\s*\**\s*"
+    r"(?::.*|\**\s*)$",
     re.IGNORECASE | re.MULTILINE,
 )
 _ATIF_PARANTEZ = re.compile(
@@ -329,18 +335,7 @@ def score_to_cosine(score):
 
 def _clip(text, limit):
 
-    text = (text or "").strip()
-
-    if len(text) <= limit:
-        return text
-
-    kirpik = text[:limit]
-    sinirdan = kirpik.rsplit(" ", 1)[0]
-
-    if len(sinirdan) >= 0.8 * len(kirpik):
-        kirpik = sinirdan
-
-    return kirpik + " [...]"
+    return clip_at_word((text or "").strip(), limit)
 
 
 # ============================================================
@@ -362,7 +357,8 @@ def add_example(
     status verilmezse: verified -> QA_AUTO_APPROVE'a gore pending ya
     da approved; diger kaynaklar approved.
 
-    Doner: (ok: bool, qa_id | hata)
+    Doner: (ok: bool, qa_id | hata). source=verified iken ayni soru
+    admin tarafindan elle eklenmisse kayit korunur: (False, "exists").
     """
 
     question = (question or "").strip()
@@ -379,16 +375,28 @@ def add_example(
 
         # Ayni soru yeniden eklenirse kullanim sayaci sifirlanmasin
         onceki = _get_source(
-            qa_id, ["use_count", "last_used_at", "status"]
+            qa_id, ["use_count", "last_used_at", "status", "source"]
         ) or {}
+
+        # Otomatik (verified) cevap admin'in elle yazdigi ornegin
+        # USTUNE yazilmaz: incelenmemis T1 cevabi o kaydin yerini
+        # alip "approved" durumunu devraliyordu.
+        if (
+            source == SOURCE_VERIFIED
+            and onceki.get("source") == SOURCE_MANUAL
+        ):
+            return False, "exists"
 
         if status is None:
             if source == SOURCE_VERIFIED and not QA_AUTO_APPROVE:
-                # Onaylanmis bir kayit tekrar dogrulaninca geri
-                # "beklemede"ye dusmesin
+                # Onaylanmis bir verified kayit tekrar dogrulaninca
+                # geri "beklemede"ye dusmesin. Onay yalnizca onceki
+                # kayit da verified ise devralinir; uretilmis/benchmark
+                # ornegin onayi yeni otomatik cevaba gecmez.
                 status = (
                     STATUS_APPROVED
                     if onceki.get("status") == STATUS_APPROVED
+                    and onceki.get("source") == SOURCE_VERIFIED
                     else STATUS_PENDING
                 )
             else:
@@ -510,12 +518,18 @@ def find_similar(
 
         aday = k * 3 + len(exclude_ids)
 
+        # Dislamalar knn'in KENDI filtresinde (lucene "efficient
+        # filtering"): bool.must_not ile disarida uygulaninca once en
+        # yakin `aday` kayit seciliyor, sonra pending'ler atiliyordu.
+        # En yakinlarin hepsi pending ise sonuc bos kaliyor, hemen
+        # arkadaki onayli ornek hic gorulmuyordu.
         query = {
-            "bool": {
-                "must": [
-                    {"knn": {"embedding": {"vector": vector, "k": aday}}}
-                ],
-                "must_not": _search_filters(),
+            "knn": {
+                "embedding": {
+                    "vector": vector,
+                    "k": aday,
+                    "filter": {"bool": {"must_not": _search_filters()}},
+                }
             }
         }
 
@@ -1145,7 +1159,7 @@ _CEVAP_BASLIGI = re.compile(
     r"^\s*\**\s*CEVAP\s*\**\s*:\s*\**", re.IGNORECASE | re.MULTILINE
 )
 _NOKTALAR_BASLIGI = re.compile(
-    r"^\s*\**\s*ANA NOKTALAR\s*\**\s*:", re.IGNORECASE | re.MULTILINE
+    r"^\s*\**\s*ANA NOKTALAR\s*\**\s*:\**", re.IGNORECASE | re.MULTILINE
 )
 
 
@@ -1158,14 +1172,21 @@ def parse_refined(text):
 
     text = (text or "").strip()
 
-    eslesmeler = list(_CEVAP_BASLIGI.finditer(text))
+    # Cevap, ANA NOKTALAR blogundan sonraki ILK "CEVAP:" basligindan
+    # baslar. Eskiden SON baslik aliniyordu: cevabin govdesinde
+    # "Cevap: Evet, ..." diye baslayan bir satir varsa ustundeki
+    # tum gerekce siliniyordu.
+    noktalar_sonu = 0
 
-    if eslesmeler:
+    for eslesme in _NOKTALAR_BASLIGI.finditer(text):
+        noktalar_sonu = eslesme.end()
 
-        son = eslesmeler[-1]
+    ilk = _CEVAP_BASLIGI.search(text, noktalar_sonu)
 
-        cevap = text[son.end():].strip()
-        onceki = text[:son.start()]
+    if ilk:
+
+        cevap = text[ilk.end():].strip()
+        onceki = text[:ilk.start()]
 
         noktalar = _NOKTALAR_BASLIGI.sub("", onceki).strip()
 

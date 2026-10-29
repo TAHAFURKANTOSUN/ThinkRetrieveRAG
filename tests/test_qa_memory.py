@@ -150,7 +150,11 @@ class FakeClient:
     # --- kucuk bir OpenSearch sorgu yorumlayicisi (testler icin) ---
 
     def _match(self, doc, q):
-        if not q or "match_all" in q or "knn" in q:
+        if q and "knn" in q:
+            # lucene efficient filtering: filtre aramadan ONCE uygulanir
+            spec = next(iter(q["knn"].values()))
+            return self._match(doc, spec.get("filter"))
+        if not q or "match_all" in q:
             return True
         if "function_score" in q:
             return self._match(doc, q["function_score"].get("query"))
@@ -645,6 +649,21 @@ c, n = qa_memory.parse_refined("Duz metin cevap.")
 check("parse: bicimsiz metin aynen", c == "Duz metin cevap." and n == "")
 c, n = qa_memory.parse_refined("ANA NOKTALAR:\n- a\n- b\n\nBaslıksız son cevap.")
 check("parse: CEVAP basligi yoksa noktalar atilir", c == "Baslıksız son cevap.", c)
+c, n = qa_memory.parse_refined(
+    "ANA NOKTALAR:\n- x\n\nCEVAP:\nKiracı iki şart arar.\nCevap: Evet, fesih mümkündür.")
+check("parse: govdedeki 'Cevap:' satiri gerekceyi silmez",
+      c == "Kiracı iki şart arar.\nCevap: Evet, fesih mümkündür." and n == "- x", (c, n))
+c, n = qa_memory.parse_refined("**ANA NOKTALAR:**\n- a\n\n**CEVAP:** b cevap.")
+check("parse: kalin noktalar basligi temiz ayrilir", n == "- a", repr(n))
+
+for satir in ("Kaynaklarda belirtildiği üzere kiracı öder.",
+              "Kaynak gösterilmeden yapılan alıntı yasaktır."):
+    check(f"atif: icerik cumlesi silinmez ({satir[:12]}...)",
+          satir in qa_memory.strip_citations("Giriş.\n" + satir + "\nSon."))
+for satir in ("Kaynak: X.pdf", "**Kaynaklar:** X", "- Kaynakça", "Kaynakça"):
+    check(f"atif satiri silinir ({satir})",
+          qa_memory.strip_citations("A\n" + satir) == "A",
+          repr(qa_memory.strip_citations("A\n" + satir)))
 
 m, u = qa_memory.build_refine_messages("S?", "ctx", "taslak", [])
 check("orneksiz -> TTS (yeniden kontrol) sablonu",
@@ -677,6 +696,16 @@ ok, pid = qa_memory.add_example(
 check("verified -> pending", fake.store[qa_memory.QA_INDEX][pid]["status"] == "pending")
 check("pending aramada kullanilmaz",
       all(r["qa_id"] != pid for r in qa_memory.find_similar("Temyiz nasil yapilir?", min_similarity=-1)))
+_yakalanan = []
+_eski_search = fake.search
+fake.search = lambda index, body: (_yakalanan.append(body), _eski_search(index, body))[1]
+qa_memory.find_similar("Temyiz nasil yapilir?")
+fake.search = _eski_search
+_q = _yakalanan[-1]["query"]
+check("pending dislamasi knn'in kendi filtresinde (sonradan degil)",
+      "knn" in _q and "bool" not in _q
+      and {"term": {"status": "pending"}} in
+      _q["knn"]["embedding"]["filter"]["bool"]["must_not"], _q)
 check("pending listede filtrelenir",
       [i["qa_id"] for i in M.qa_list(status="pending")["items"]] == [pid])
 check("pending rastgele ornekte de yok",
@@ -694,6 +723,27 @@ mid = qa_memory.create_example("Istinaf yoluna nasil basvurulur?",
                                "Istinaf basvurusu karari veren mahkemeye dilekceyle yapilir.")
 check("manuel ekleme (admin) dogrudan onayli",
       fake.store[qa_memory.QA_INDEX][mid]["status"] == "approved")
+ok, detay = qa_memory.add_example(
+    "Istinaf yoluna nasil basvurulur?",
+    "Otomatik: istinaf basvurusu iki hafta icinde dilekceyle yapilir.",
+    source="verified", confidence=0.9)
+check("otomatik cevap manuel ornegin ustune yazilmaz",
+      not ok and detay == "exists"
+      and fake.store[qa_memory.QA_INDEX][mid]["source"] == "manual"
+      and fake.store[qa_memory.QA_INDEX][mid]["answer"].startswith("Istinaf basvurusu"),
+      (ok, detay))
+gid = qa_memory.add_example(
+    "Tebligat nasil yapilir?",
+    "Tebligat kanunda belirtilen usule gore yapilir, belgeye gore.",
+    source="generated")[1]
+check("uretilmis ornek onayli", fake.store[qa_memory.QA_INDEX][gid]["status"] == "approved")
+qa_memory.add_example(
+    "Tebligat nasil yapilir?",
+    "Otomatik: tebligat memur eliyle ya da elektronik yolla yapilir.",
+    source="verified", confidence=0.9)
+check("uretilmis ornegin onayi otomatik cevaba gecmez (pending)",
+      fake.store[qa_memory.QA_INDEX][gid]["status"] == "pending"
+      and fake.store[qa_memory.QA_INDEX][gid]["source"] == "verified")
 ev = olaylar("Temyiz kararina itiraz nasil olur?")
 qa_ev = [e for e in ev if e["type"] == "qa"]
 check("sohbette otomatik ekleme 'onay bekliyor' bildiriyor",
@@ -751,6 +801,66 @@ check("ilk adim sorgusu ara cevabi iceriyor",
       any("Kira artisi" in t and "Ara cevap." in t for t in gomulen))
 qa_ev = [e for e in ev if e["type"] == "qa"]
 check("qa.steps = 2", qa_ev and qa_ev[0]["qa"]["steps"] == 2)
+M.chat_with_t1 = fake_t1
+
+
+# ============================================================
+title("10a. Ortak kirpma kurali (text_utils.clip_at_word)")
+# ============================================================
+
+from app.text_utils import clip_at_word       # noqa: E402
+
+check("sinir altinda aynen", clip_at_word("kisa metin", 50) == "kisa metin")
+check("kelime sinirindan keser",
+      clip_at_word("bir iki uc dort bes alti", 12) == "bir iki uc [...]")
+check("boslugu yakin degilse sert keser",
+      clip_at_word("a " + "x" * 40, 20) == "a " + "x" * 18 + " [...]")
+check("verifier isareti", M.verifier._truncate("birinci ikinci ucuncu", 16)
+      == "birinci ikinci [...kesildi]")
+check("qa_memory once bosluklari kirpar",
+      qa_memory._clip("   birinci ikinci ucuncu   ", 16) == "birinci ikinci [...]")
+_eski_max = M.MAX_CONTEXT_CHARS
+M.MAX_CONTEXT_CHARS = 230
+_sec = M.select_context_parents([{"text": "kelime " * 100}])
+M.MAX_CONTEXT_CHARS = _eski_max
+check("context butcesi ayni kurali kullanir",
+      _sec[0][1] == clip_at_word("kelime " * 100, 230), _sec[0][1][-20:])
+
+
+# ============================================================
+title("10. Kesik (stream koptu) cevap hafizaya girmez")
+# ============================================================
+
+PASS = {"verifier_status": "ok", "verdict": "PASS", "confidence": 0.95}
+once = len(fake.store[qa_memory.QA_INDEX])
+check("remember_answer truncated -> eklenmez",
+      M.remember_answer("Kesik cevap sorusu nedir?", "Yarim kalan uzun bir cevap metni...",
+                        PASS, SOURCES, truncated=True) is False
+      and len(fake.store[qa_memory.QA_INDEX]) == once)
+
+
+def kesik_stream(messages, temperature=0.2, max_tokens=None):
+    yield "delta", "Yarim kalan cevap metni burada kesildi"
+    yield "done", {"finish_reason": "interrupted", "truncated": True,
+                   "interrupted": "ChunkedEncodingError()"}
+
+
+M.stream_chat_with_t1 = kesik_stream
+ev = olaylar("Zamanasimi suresi kesilir mi?")
+qa_ev = [e for e in ev if e["type"] == "qa"]
+check("stream: kesik cevap saklanmaz",
+      qa_ev and qa_ev[0]["qa"].get("stored") is False
+      and qa_memory.qa_id_for("Zamanasimi suresi kesilir mi?")
+      not in fake.store[qa_memory.QA_INDEX], qa_ev)
+M.stream_chat_with_t1 = fake_stream
+
+M.chat_with_t1 = lambda messages, temperature=0.2, **kw: {
+    "content": "Yarim kalan blok cevap", "truncated": True}
+r = M.chat(M.ChatRequest(message="Hak dusurucu sure nedir?"))
+check("blocking: kesik cevap saklanmaz",
+      r.qa and r.qa.get("stored") is False
+      and qa_memory.qa_id_for("Hak dusurucu sure nedir?")
+      not in fake.store[qa_memory.QA_INDEX], r.qa)
 M.chat_with_t1 = fake_t1
 
 

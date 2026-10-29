@@ -376,9 +376,48 @@ def kontrol_patlar(sha):
 
 svc.find_document_by_content = kontrol_patlar
 kayitlar.clear()
-servis.process_document(txt_yol, "Kanun.txt", boyut)
-check("icerik kontrolu patlarsa yukleme devam eder", len(kayitlar) >= 2)
+silinen.clear()
+e = raises(lambda: servis.process_document(txt_yol, "Kanun.txt", boyut),
+           RuntimeError)
+check("icerik kontrolu yapilamazsa yukleme durur",
+      isinstance(e, RuntimeError) and "kontrolu" in str(e), e)
+check("kontrol yapilamazsa hicbir sey yazilmaz/silinmez",
+      kayitlar == [] and silinen == [])
+check("hata sonrasi rezervasyon birakilir", svc._isleniyor == {})
 svc.find_document_by_content = lambda sha: None
+
+# Eszamanli ayni icerik: ikincisi, birincisi indekslenirken gelir
+import threading                                # noqa: E402
+
+giris = threading.Event()
+devam = threading.Event()
+ikinci = {}
+
+
+def yavas_kaydet(documents, embeddings=None):
+    giris.set()
+    devam.wait(5)
+    return len(documents)
+
+
+svc.bulk_index_documents = yavas_kaydet
+th = threading.Thread(
+    target=lambda: servis.process_document(txt_yol, "Ilk.txt", boyut))
+th.start()
+giris.wait(5)
+ikinci["hata"] = raises(
+    lambda: servis.process_document(txt_yol, "Ikinci.txt", boyut),
+    svc.DuplicateDocumentError)
+devam.set()
+th.join(5)
+svc.bulk_index_documents = kaydet
+check("eszamanli ayni icerik -> DuplicateDocumentError (ilk yuklemenin adi)",
+      isinstance(ikinci["hata"], svc.DuplicateDocumentError)
+      and ikinci["hata"].existing.get("name") == "Ilk.txt", ikinci["hata"])
+check("ilk yukleme bitince rezervasyon kalkar", svc._isleniyor == {})
+kayitlar.clear()
+servis.process_document(txt_yol, "Kanun.txt", boyut)
+check("rezervasyon sonrasi ayni icerik yeniden yuklenebilir", len(kayitlar) >= 2)
 
 
 class OOMEmbedding:
@@ -592,6 +631,8 @@ check("health", r.status_code == 200 and r.json()["status"] == "ok"
 
 r = api.post("/api/v1/chat", json={"message": "x", "top_k": 0})
 check("chat top_k < 1 -> 422", r.status_code == 422, r.status_code)
+check("upload uzantilari parser ile ayni liste",
+      M.SUPPORTED_EXTENSIONS is parser.SUPPORTED_EXTENSIONS)
 r = api.post("/api/v1/chat", json={"message": "x", "top_k": 21})
 check("chat top_k > 20 -> 422", r.status_code == 422, r.status_code)
 r = api.post("/api/v1/chat", json={"message": "x" * 4001})

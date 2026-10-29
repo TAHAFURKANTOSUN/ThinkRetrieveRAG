@@ -28,6 +28,7 @@ import time
 from dotenv import load_dotenv
 
 from app import glm_client
+from app.text_utils import clip_at_word
 
 
 load_dotenv()
@@ -220,22 +221,7 @@ yapacak modele yol gösterecek kadar açık yaz.
 
 def _truncate(text, limit):
 
-    text = text or ""
-
-    if len(text) <= limit:
-        return text
-
-    kirpik = text[:limit]
-
-    # Kelime sinirindan kes; ama sinira yakin bosluk yoksa
-    # (tablo, bosluksuz OCR) rsplit metni neredeyse sifira
-    # indirir - o zaman sert kes. main.py ile ayni kural.
-    sinirdan = kirpik.rsplit(" ", 1)[0]
-
-    if len(sinirdan) >= 0.8 * len(kirpik):
-        kirpik = sinirdan
-
-    return kirpik + " [...kesildi]"
+    return clip_at_word(text, limit, " [...kesildi]")
 
 
 def format_sources(sources):

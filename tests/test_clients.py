@@ -344,19 +344,59 @@ check("kesik akis finish_reason=interrupted",
 check("kesik akista okunan metin korunur",
       "".join(v for k, v in olaylar if k == "delta") == "Okunan metin")
 
-use([FakeResponse(lines=[": ping"], break_after=1)])
+s = use([FakeResponse(lines=[": ping"], break_after=1)] * 3)
 e = raises(lambda: list(t1.stream_chat_with_t1(MSG)), t1.T1Error)
 check("hic token yokken kopma -> T1Error",
       isinstance(e, t1.T1Error) and "Tunnel" in str(e), e)
+check("hic token yokken kopma tekrar denenir", len(s.calls) == 3, len(s.calls))
+
+s = use([FakeResponse(lines=[": ping"], break_after=1),
+         FakeResponse(lines=sse("Ikinci ", "deneme"))])
+olaylar = list(t1.stream_chat_with_t1(MSG))
+check("ilk token oncesi kopma -> yeniden dene, akis tamamlanir",
+      "".join(v for k, v in olaylar if k == "delta") == "Ikinci deneme"
+      and len(s.calls) == 2, olaylar)
 
 use([FakeResponse(lines=sse())])
 e = raises(lambda: list(t1.stream_chat_with_t1(MSG)), t1.T1Error)
 check("bos akis -> T1Error", isinstance(e, t1.T1Error) and "bos" in str(e), e)
 
-use([FakeResponse(status=503, text="busy")])
+s = use([FakeResponse(status=503, text="busy")] * 3)
 e = raises(lambda: list(t1.stream_chat_with_t1(MSG)), t1.T1Error)
 check("503 -> T1Error (OOM ipucu)",
       isinstance(e, t1.T1Error) and "OOM" in str(e), e)
+check("503 T1_RETRIES+1 kez denenir", len(s.calls) == 3, len(s.calls))
+
+s = use([FakeResponse(status=404, text="ERR_NGROK_3200"),
+         FakeResponse(status=502, text="bad gateway"),
+         FakeResponse(lines=sse("Tunel ", "geldi"))])
+olaylar = list(t1.stream_chat_with_t1(MSG))
+check("akista 404/502 sonrasi yeniden dene",
+      "".join(v for k, v in olaylar if k == "delta") == "Tunel geldi"
+      and len(s.calls) == 3, olaylar)
+
+s = use([FakeResponse(status=401, text="unauthorized"),
+         FakeResponse(lines=sse("asla"))])
+e = raises(lambda: list(t1.stream_chat_with_t1(MSG)), t1.T1Error)
+check("akista 401 tekrar denenmez",
+      isinstance(e, t1.T1Error) and len(s.calls) == 1, (e, len(s.calls)))
+
+s = use([requests.exceptions.ConnectTimeout("connect"),
+         FakeResponse(lines=sse("Baglandi"))])
+olaylar = list(t1.stream_chat_with_t1(MSG))
+check("akista baglanti zaman asimi -> yeniden dene",
+      olaylar[0] == ("delta", "Baglandi") and len(s.calls) == 2, olaylar)
+
+use([requests.exceptions.ConnectTimeout("connect")] * 3)
+e = raises(lambda: list(t1.stream_chat_with_t1(MSG)), t1.T1Error)
+check("akista baglanti hatasi ham requests hatasi degil, T1Error",
+      isinstance(e, t1.T1Error) and "Tunnel" in str(e), repr(e))
+
+s = use([FakeResponse(lines=sse("Okunan ", "metin", finish=None)[:3], break_after=3),
+         FakeResponse(lines=sse("tekrar"))])
+olaylar = list(t1.stream_chat_with_t1(MSG))
+check("token geldikten sonra kopma tekrar denenmez",
+      len(s.calls) == 1 and olaylar[-1][1].get("truncated") is True, olaylar)
 
 use([FakeResponse(lines=['data: {"error": "boom"}'])])
 e = raises(lambda: list(t1.stream_chat_with_t1(MSG)), t1.T1Error)

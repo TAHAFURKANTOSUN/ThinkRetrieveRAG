@@ -437,73 +437,106 @@ def stream_chat_with_t1(
     first_token_at = None
     finish_reason = None
     produced = False
+    interrupted = None
+    last_error = None
 
-    with _session.post(
-        url,
-        headers=_headers(),
-        json=payload,
-        stream=True,
-        timeout=T1_TIMEOUT,
-    ) as response:
+    # Ilk token gelene kadar chat_with_t1 ile ayni yeniden deneme:
+    # Kaggle hucresi yeniden baslarken ngrok kisa sure 404/502
+    # donuyor. Token yield edildikten sonra tekrar denenmez
+    # (arayuz metni zaten gosterdi).
+    for attempt in range(T1_RETRIES + 1):
 
-        if response.status_code != 200:
-            raise T1Error(_explain(response))
-
-        interrupted = None
+        if attempt:
+            time.sleep(2 * attempt)
 
         try:
 
-            for event in _iter_sse(response):
-
-                if "error" in event:
-                    raise T1Error(
-                        f"T1 inference hatasi: {event['error']}"
-                    )
-
-                choices = event.get("choices") or []
-
-                if not choices:
-                    continue
-
-                piece = (choices[0].get("delta") or {}).get("content") or ""
-
-                if piece:
-
-                    if first_token_at is None:
-                        first_token_at = time.time() - started
-
-                    produced = True
-
-                    yield "delta", piece
-
-                if choices[0].get("finish_reason"):
-                    finish_reason = choices[0]["finish_reason"]
+            response_cm = _session.post(
+                url,
+                headers=_headers(),
+                json=payload,
+                stream=True,
+                timeout=T1_TIMEOUT,
+            )
 
         except (
-            requests.exceptions.ChunkedEncodingError,
             requests.exceptions.ConnectionError,
-            requests.exceptions.ReadTimeout,
+            requests.exceptions.Timeout,
         ) as exc:
 
-            # Tunnel yarida koptu. chat_with_t1() bu durumda kismi
-            # cevabi donduruyordu; burada ise exception olarak
-            # yukari cikip main.py'de "error" olayina donusuyor ve
-            # arayuz kullanicinin OKUDUGU metni siliyordu.
-            #
-            # Token uretilmisse hata degil, kesik "done" dondur.
-            # Hic token yoksa eski davranis (yeniden deneme yok,
-            # cagiran taraf hatayi gorsun).
-            if not produced:
-                raise T1Error(
-                    f"Tunnel baglantisi koptu: {exc!r}"
-                ) from exc
+            last_error = T1Error(f"Tunnel baglantisi koptu: {exc!r}")
+            continue
 
-            interrupted = repr(exc)[:200]
+        with response_cm as response:
 
-            print(
-                "UYARI: stream yarida koptu, kismi cevap "
-                f"korunuyor: {interrupted}"
-            )
+            if response.status_code != 200:
+
+                last_error = T1Error(_explain(response))
+
+                if response.status_code in RETRY_STATUS:
+                    continue
+
+                raise last_error
+
+            try:
+
+                for event in _iter_sse(response):
+
+                    if "error" in event:
+                        raise T1Error(
+                            f"T1 inference hatasi: {event['error']}"
+                        )
+
+                    choices = event.get("choices") or []
+
+                    if not choices:
+                        continue
+
+                    piece = (
+                        (choices[0].get("delta") or {}).get("content")
+                        or ""
+                    )
+
+                    if piece:
+
+                        if first_token_at is None:
+                            first_token_at = time.time() - started
+
+                        produced = True
+
+                        yield "delta", piece
+
+                    if choices[0].get("finish_reason"):
+                        finish_reason = choices[0]["finish_reason"]
+
+            except (
+                requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.ReadTimeout,
+            ) as exc:
+
+                # Tunnel yarida koptu. Hic token yoksa yeniden dene.
+                # Token uretilmisse hata degil, kesik "done" dondur:
+                # exception main.py'de "error" olayina donusuyor ve
+                # arayuz kullanicinin OKUDUGU metni siliyordu.
+                if not produced:
+                    last_error = T1Error(
+                        f"Tunnel baglantisi koptu: {exc!r}"
+                    )
+                    continue
+
+                interrupted = repr(exc)[:200]
+
+                print(
+                    "UYARI: stream yarida koptu, kismi cevap "
+                    f"korunuyor: {interrupted}"
+                )
+
+        break
+
+    else:
+
+        raise last_error
 
     if not produced:
         raise T1Error("T1 bos cevap dondu.")

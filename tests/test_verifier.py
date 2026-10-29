@@ -463,6 +463,21 @@ check("seviye json_object'te kaldi",
       glm_client._format_level == "json_object", glm_client._format_level)
 check("json_mode hala acik", glm_client._json_mode_supported is True)
 
+# response_format ile ilgisiz 400: merdiven bu cagride inilir ama
+# basari olmadigi icin seviye KAYDEDILMEZ (sonraki cagrilar etkilenmez)
+glm_client.GLM_API_URL = MOCK.replace("/v1", "/v1-always-400")
+glm_client.reset_format()
+
+ok, obj, error = glm_client.chat_json(
+    [{"role": "user", "content": "test"}],
+    schema=verifier.VERIFICATION_JSON_SCHEMA,
+)
+
+check("ilgisiz 400 -> hata doner", ok is False and "400" in (error or ""), error)
+check("ilgisiz 400 seviyeyi kalici dusurmez",
+      glm_client._format_level == "json_schema", glm_client._format_level)
+check("ilgisiz 400 sonrasi json_mode acik", glm_client._json_mode_supported is True)
+
 # sema govdesi dogru kuruluyor mu
 rf = glm_client.build_response_format(
     "json_schema", verifier.VERIFICATION_JSON_SCHEMA

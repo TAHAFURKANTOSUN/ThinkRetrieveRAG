@@ -128,6 +128,14 @@ cases = [
     ("TCK 141 nedir",                        ["TCK", "141"]),
     ("6098 sayili kanun",                    ["6098"]),
     ("sozlesmenin feshi nasil olur",         []),
+    ("tck 141 nedir",                        ["tck", "141"]),
+    ("AY 10 esitlik ilkesi",                 ["AY", "10"]),
+    ("İK m. 25 hakli fesih",                 ["İK", "25"]),
+    ("IK 18 gecerli fesih",                  ["IK", "18"]),
+    # gunluk "ay" (takvim ayi) kisaltma sayilmamali
+    ("6 ay 10 gun hapis cezasi",             []),
+    ("kira 3 ay 15 gun icinde odenmezse",    []),
+    ("Ay 12 sonunda odeme",                  []),
 ]
 
 for query, expected in cases:

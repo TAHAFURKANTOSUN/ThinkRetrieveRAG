@@ -1,5 +1,6 @@
 import hashlib
 import os
+import threading
 import uuid
 
 from pathlib import Path
@@ -55,6 +56,15 @@ INDEX_SLICE = int(os.getenv("INDEX_SLICE", "500"))
 EMBED_BATCH_SIZE = int(os.getenv("EMBED_BATCH_SIZE", "32"))
 
 
+# Su an indekslenen icerikler: sha256 -> dosya adi.
+# chunk_id'ler icerikten turetildigi icin ayni dosyanin iki
+# eszamanli yuklemesi ayni _id'lere yaziyor; ikisi de index'te
+# kayit gormedigi icin icerik kontrolunu geciyordu. Biri
+# patlarsa temizligi digerinin chunk'larini da siliyordu.
+_isleniyor = {}
+_isleniyor_kilit = threading.Lock()
+
+
 class DocumentService:
 
     def __init__(self):
@@ -81,14 +91,47 @@ class DocumentService:
 
         content_sha256 = file_sha256(file_path)
 
-        # Icerik bazli yinelenen belge kontrolu. OpenSearch'e
-        # ulasilamazsa kontrol atlanir; asil hata indekslemede
-        # zaten yuzeye cikar.
+        with _isleniyor_kilit:
+
+            if content_sha256 in _isleniyor:
+                raise DuplicateDocumentError(
+                    {"name": _isleniyor[content_sha256]}
+                )
+
+            _isleniyor[content_sha256] = original_name
+
+        try:
+            return self._process(
+                document_id,
+                file_path,
+                original_name,
+                file_size,
+                content_sha256,
+            )
+        finally:
+            with _isleniyor_kilit:
+                _isleniyor.pop(content_sha256, None)
+
+    def _process(
+        self,
+        document_id,
+        file_path,
+        original_name,
+        file_size,
+        content_sha256,
+    ):
+
+        # Icerik bazli yinelenen belge kontrolu. Kontrol yapilamazsa
+        # yukleme DURUR: kontrol atlanip devam edilirse ayni icerik
+        # mevcut belgenin chunk_id'lerinin uzerine yaziliyor, sonraki
+        # bir hatada temizlik de o belgenin chunk'larini siliyordu.
         try:
             existing = find_document_by_content(content_sha256)
         except Exception as exc:  # noqa: BLE001
-            print(f"[{document_id}] Icerik kontrolu yapilamadi: {exc!r}")
-            existing = None
+            raise RuntimeError(
+                "Ayni icerik kontrolu yapilamadi (OpenSearch): "
+                f"{exc!r}"
+            ) from exc
 
         if existing:
             raise DuplicateDocumentError(existing)

@@ -173,6 +173,16 @@ def json_object_only(payload: dict):
     return chat_completions(payload)
 
 
+@app.post("/v1-always-400/chat/completions")
+def always_400(payload: dict):
+    """response_format ile ilgisiz 400 (ornegin context limiti)."""
+
+    return JSONResponse(
+        {"error": {"message": "context length exceeded"}},
+        status_code=400,
+    )
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}

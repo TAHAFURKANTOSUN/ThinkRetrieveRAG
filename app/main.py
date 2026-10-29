@@ -41,6 +41,8 @@ from app.t1_client_streaming import (
     T1Error,
 )
 
+from app.documents.parser import SUPPORTED_EXTENSIONS
+
 from app.documents.service import (
     DocumentService,
     DuplicateDocumentError,
@@ -55,6 +57,8 @@ from app.opensearch.documents import (
 # GLM yapilandirilmamissa modul yuklenir ama pasif kalir.
 from app import verifier
 from app import glm_client
+
+from app.text_utils import clip_at_word
 
 # Soru-cevap hafizasi: ara cevap -> benzer ornekler -> son cevap.
 # Hafiza yoksa / bossa / kapaliysa akis eski tek turlu hale doner.
@@ -305,20 +309,7 @@ def select_context_parents(parents):
             )
             break
 
-        if len(text) > kalan:
-
-            kirpik = text[:kalan]
-
-            # Kelime sinirindan kes. AMA: kesme noktasi yakininda
-            # bosluk yoksa rsplit metni neredeyse sifira indirir
-            # (uzun tablo/numara dizileri, bosluksuz OCR ciktilari).
-            # Bu durumda sert kesme daha az bilgi kaybettirir.
-            sinirdan = kirpik.rsplit(" ", 1)[0]
-
-            if len(sinirdan) >= 0.8 * len(kirpik):
-                kirpik = sinirdan
-
-            text = kirpik + " [...]"
+        text = clip_at_word(text, kalan)
 
         used_chars += len(text)
 
@@ -867,8 +858,17 @@ def refine_answer(query, context, draft_answer, examples=None):
     return answer, info
 
 
-def remember_answer(query, answer, verification, sources):
-    """PASS alan cevabi hafizaya ekler. Doner: eklendi mi."""
+def remember_answer(query, answer, verification, sources, truncated=False):
+    """PASS alan cevabi hafizaya ekler. Doner: eklendi mi.
+
+    truncated: T1 akisi yarida koptuysa cevap eksik. GLM eldeki
+    kismi metni "kaynaga dayali" bulup PASS verebiliyor; o metin
+    ornek olarak saklanirsa sonraki cevaplari yarim cevaba yonlendirir.
+    """
+
+    if truncated:
+        logger.info("[QA] cevap kesik (stream koptu), hafizaya eklenmedi")
+        return False
 
     if not qa_memory.should_store(answer, verification):
         return False
@@ -980,7 +980,8 @@ def chat(
     )
 
     stored = remember_answer(
-        query, final_answer, verification, dogrulama_kaynaklari
+        query, final_answer, verification, dogrulama_kaynaklari,
+        truncated=bool(t1_result.get("truncated")),
     )
 
     return ChatResponse(
@@ -1044,6 +1045,7 @@ def chat_event_stream(query, top_k):
         })
 
         buffer = []
+        kesik = False
 
         for kind, payload in stream_chat_with_t1(
             messages=messages,
@@ -1068,6 +1070,8 @@ def chat_event_stream(query, top_k):
                 cleaned = clean_response(raw)
 
                 meta = dict(payload)
+
+                kesik = bool(meta.get("truncated"))
 
                 if cleaned != raw:
                     meta["cleaned_answer"] = cleaned
@@ -1170,7 +1174,8 @@ def chat_event_stream(query, top_k):
             })
 
             stored = remember_answer(
-                query, final_answer, verification, dogrulama_kaynaklari
+                query, final_answer, verification, dogrulama_kaynaklari,
+                truncated=kesik,
             )
 
             # Cevap degistiyse arayuzdeki metni degistir
@@ -1263,15 +1268,7 @@ def upload_document(
     )
 
 
-    allowed = {
-        ".pdf",
-        ".docx",
-        ".txt",
-        ".md"
-    }
-
-
-    if extension not in allowed:
+    if extension not in SUPPORTED_EXTENSIONS:
 
         raise HTTPException(
 

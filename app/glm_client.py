@@ -612,13 +612,18 @@ def chat(
                 level = alt
                 downgrades += 1
 
-                # Kalici: sonraki cagrilar bu seviyeden baslasin
-                if json_mode is None:
-                    _set_level(level)
-
                 continue
 
             if response.status_code == 200:
+
+                # Kalici: sonraki cagrilar bu seviyeden baslasin.
+                # Yalnizca inilen seviye KABUL EDILINCE kaydedilir:
+                # 400'un sebebi response_format degilse (ornegin
+                # context limiti) dusurulmus istek de 400 aliyor ve
+                # tek bir bozuk istek structured output'u surec
+                # boyunca kapatiyordu.
+                if downgrades and json_mode is None:
+                    _set_level(level)
 
                 content, sebep = _extract_content(response)
 
