@@ -36,6 +36,7 @@ TAKIMLAR=(
     test_clients
     test_documents
     test_qa_memory
+    test_qa_bank
     test_verifier
     test_thinkretrieve
 )

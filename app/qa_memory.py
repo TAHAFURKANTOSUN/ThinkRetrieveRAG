@@ -141,6 +141,9 @@ SOURCE_VERIFIED = "verified"
 SOURCE_GENERATED = "generated"
 SOURCE_BENCHMARK = "benchmark"
 SOURCE_MANUAL = "manual"
+# ThinkRetrieve ornek bankasi (bank/ornek_bankasi.md, tools/qa_bank.py):
+# degerlendirme setinden arindirilmis, adim adim cozumlu sabit korpus.
+SOURCE_BANK = "bank"
 
 
 # ============================================================
@@ -338,6 +341,39 @@ def _clip(text, limit):
     return clip_at_word((text or "").strip(), limit)
 
 
+_SONUC_SATIRI = re.compile(r"^\s*\**\s*Sonuç\s*\**\s*:", re.IGNORECASE | re.MULTILINE)
+
+
+def _clip_solution(text, limit):
+    """Cozum yolunu kirpar ama "Sonuc:" adimini korur.
+
+    Ornekler "Ilgili hukum / Sartlar / Uygulama / Sonuc" bicimli
+    (bank/ornek_bankasi.md, qa_seed). Sondan kirpinca ilk kesilen
+    sonuc oluyordu; artik ara adimlar kisaltilir. Sonuc satiri yoksa
+    ya da tek basina butcenin yarisini asiyorsa duz kirpma.
+    """
+
+    text = (text or "").strip()
+
+    if len(text) <= limit:
+        return text
+
+    son = None
+    for son in _SONUC_SATIRI.finditer(text):
+        pass
+
+    if son is None or son.start() == 0:
+        return _clip(text, limit)
+
+    sonuc = text[son.start():].strip()
+    govde_butce = limit - len(sonuc) - len(" [...]") - 1
+
+    if govde_butce < limit // 2:
+        return _clip(text, limit)
+
+    return _clip(text[:son.start()], govde_butce) + "\n" + sonuc
+
+
 # ============================================================
 # EKLEME
 # ============================================================
@@ -358,7 +394,7 @@ def add_example(
     da approved; diger kaynaklar approved.
 
     Doner: (ok: bool, qa_id | hata). source=verified iken ayni soru
-    admin tarafindan elle eklenmisse kayit korunur: (False, "exists").
+    elle ya da bankadan eklenmisse kayit korunur: (False, "exists").
     """
 
     question = (question or "").strip()
@@ -378,12 +414,12 @@ def add_example(
             qa_id, ["use_count", "last_used_at", "status", "source"]
         ) or {}
 
-        # Otomatik (verified) cevap admin'in elle yazdigi ornegin
-        # USTUNE yazilmaz: incelenmemis T1 cevabi o kaydin yerini
-        # alip "approved" durumunu devraliyordu.
+        # Otomatik (verified) cevap admin'in elle yazdigi ya da sabit
+        # bankadan gelen ornegin USTUNE yazilmaz: incelenmemis T1
+        # cevabi o kaydin yerini aliyordu.
         if (
             source == SOURCE_VERIFIED
-            and onceki.get("source") == SOURCE_MANUAL
+            and onceki.get("source") in (SOURCE_MANUAL, SOURCE_BANK)
         ):
             return False, "exists"
 
@@ -1075,7 +1111,7 @@ def format_examples(examples):
             f"[ÖRNEK {index}]\n"
             f"Soru: {_clip(example['question'], QA_EXAMPLE_Q_CHARS)}\n"
             f"Çözüm yolu: "
-            f"{_clip(strip_citations(example['answer']), QA_EXAMPLE_A_CHARS)}"
+            f"{_clip_solution(strip_citations(example['answer']), QA_EXAMPLE_A_CHARS)}"
         )
 
     return "\n\n".join(parts)

@@ -1828,6 +1828,7 @@ const MEM_SOURCE_LABELS = {
     verified: "Doğrulanmış",
     manual: "Elle",
     generated: "Üretilen",
+    bank: "Banka",
     benchmark: "Benchmark"
 };
 

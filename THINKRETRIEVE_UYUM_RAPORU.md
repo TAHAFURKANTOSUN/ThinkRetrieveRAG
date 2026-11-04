@@ -242,3 +242,30 @@ sonra küçük uyarlamalar (P1), en son altyapı değişikliği (P2).
 **Testler:** 6 takımda 372 test geçti; yeni `tests.test_thinkretrieve` 47 test.
 `bench_run` sahte retrieval, T1 ve GLM ile uçtan uca koşturuldu: beş mod, özet
 ve eşik taraması üretildi. Gerçek servislerle koşulmadı.
+
+---
+
+## 9. Örnek bankası (2026-11-04)
+
+2\. maddedeki eksik, yani değerlendirme setinden ayrı ve adım adım çözümlü bir
+örnek bankası artık var: [`bank/ornek_bankasi.md`](bank/ornek_bankasi.md).
+
+| | Makale | Sistem |
+|---|---|---|
+| Korpus | NuminaMath-1.5, sentetik, 309.609 | Sentetik (dil modeli), 140 örnek, 19 konu |
+| Çözüm biçimi | Adım adım çözüm + son cevap | İlgili hüküm → Şartlar → Uygulama → Sonuç |
+| Zorluk | Konu ve zorluk katmanlı | kolay 17, orta 84, **zor 39** |
+| Filtre | çözüm ≥ 100, soru ≥ 50 karakter | aynı (`tools/qa_bank.py`) |
+| Dekontaminasyon | tam eşleşme + kosinüs > 0,90 | aynı; ayrıca 8 sözcüklük metin kopyası ve altın cevap örtüşmesi |
+| Statik mi | Evet | Evet (`source=bank`; otomatik büyüme `verified` kaynağında ayrı) |
+
+Sözcük düzeyi denetim sonucu ([`bank/DENETIM.md`](bank/DENETIM.md)): 56 değerlendirme
+sorusuna en yakın banka sorusunun kök Jaccard benzerliği ortalama 0,079,
+en fazla 0,188. Tam eşleşme ve metin kopyası yok. Mursit kosinüs denetimi bu
+ortamda koşulamadı (model indirilemiyor). Yüklemeden önce
+`python tools/qa_bank.py --embed --report bank/DENETIM.md` ile koşulmalı.
+Değerlendirme setinde henüz `altin_cevap` olmadığı için altın cevap kontrolü
+şimdilik boşta; `bench_gold.py` sonrası kendiliğinden devreye girer.
+
+Sıra: `qa_decontam.py --drop-source benchmark --apply` → `qa_bank.py --load
+--replace` → `bench_run.py --modes st,tts,sicl,rand,tr`.

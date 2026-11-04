@@ -44,6 +44,7 @@ soru → retrieval → T1 ARA CEVAP (ekranda akar)
 |---|---|---|
 | `verified` | Canlı sohbette GLM PASS + yeterli güven (otomatik) | **onay bekler** (`QA_AUTO_APPROVE=false`) |
 | `manual` | Sohbetteki "👍" düğmesi ya da admin panelinde "Yeni Örnek" | onaylı |
+| `bank` | `python tools/qa_bank.py --load` — [`bank/ornek_bankasi.md`](bank/ornek_bankasi.md): değerlendirme setinden bağımsız, adım adım çözümlü sabit banka (makaledeki örnek bankasının karşılığı) | onaylı (`--pending` ile onay bekler) |
 | `generated` | `python tools/qa_seed.py --n 50` — belgelerden, çözüm yolu biçiminde; PASS almayan ve değerlendirme setine > 0.90 benzeyen eklenmez | onaylı |
 | `benchmark` | `python tools/qa_seed.py --from-bench` — **sızıntılı**, ölçümden önce silin | onaylı |
 
@@ -52,18 +53,50 @@ burada GLM'in kaçırdığı bir hata benzer sorularda örnek olarak geri döneb
 Admin panelinde "Onay bekleyen" filtresiyle gözden geçirip onaylayın.
 
 Aynı soru (büyük/küçük harf, noktalama ve Türkçe karakter farkı gözetilmeden)
-yeniden eklenirse eski kaydın üzerine yazılır.
+yeniden eklenirse eski kaydın üzerine yazılır. İstisna: canlı sohbetten gelen
+otomatik (`verified`) cevap, elle ya da bankadan eklenmiş örneğin üzerine yazılmaz.
 
 ## Başlangıç
 
 ```bash
 python -m app.qa_memory --reembed             # mod/model değiştiyse vektörleri yenile
 python tools/qa_decontam.py --drop-source benchmark --apply   # sızıntılı örnekleri sil
+python tools/qa_bank.py --embed               # örnek bankası: biçim + sızıntı denetimi
+python tools/qa_bank.py --load --replace      # bankayı yükle (eski banka kayıtları silinir)
 python tools/qa_seed.py --n 15 --rpm 6        # belgelerden örnek (GLM kotasına dikkat)
 python tools/qa_seed.py --n 20 --pipeline     # cevabı gerçek sistem (T1) yazsın; yavaş
 python -m app.qa_memory                       # kayıt sayıları
 python -m app.qa_memory "fesih nasıl yapılır" # en yakın örnekler + benzerlik
 ```
+
+## Örnek bankası
+
+Makalede örnek bankası (NuminaMath-1.5) değerlendirme setlerinden ayrı, adım
+adım çözümlü ve **statik** bir korpus. Buradaki karşılığı
+[`bank/ornek_bankasi.md`](bank/ornek_bankasi.md): özel hukuk ve hukuk usulünden
+140 vaka tipi soru (17 kolay, 84 orta, 39 zor); her cevap
+*İlgili hüküm → Şartlar → Uygulama → Sonuç* biçiminde.
+
+`tools/qa_bank.py` yüklemeden önce denetler ve işaretlenen örneği yüklemez:
+
+| Denetim | Makaledeki karşılığı |
+|---|---|
+| soru ≥ 50, çözüm ≥ 100 karakter; atıf yok | korpus filtresi |
+| değerlendirme sorusuyla tam eşleşme | tam eşleşme çıkarma |
+| QA-QA kosinüs > 0.90 (`--embed`, `--load`) | kosinüs > 0.90 çıkarma |
+| `kaynak_metin` / `altin_cevap` ile 8 ardışık ortak sözcük; altın cevap örtüşmesi | aynı altın cevaplı örnekleri dışlama (Ek G, H) |
+| soru kök Jaccard ≥ 0.50 | (embedding'siz ortam için kaba alt sınır) |
+
+Son denetim: [`bank/DENETIM.md`](bank/DENETIM.md). Kosinüs sütunu Mursit
+gerektirir: `python tools/qa_bank.py --embed --report bank/DENETIM.md`.
+
+İstemde örnek başına `QA_EXAMPLE_A_CHARS` (varsayılan 700) karakter yer var;
+bankadaki çözümlerin yarısı 700'ü biraz aşıyor (en uzunu 838). Kırpma
+"Sonuç" adımını korur ve ara adımları kısaltır. Tam metin için
+`QA_EXAMPLE_A_CHARS=850` yeterli.
+
+Banka bir dil modeliyle hazırlandı; yüklemeden önce bir hukukçunun gözden
+geçirmesi önerilir. Değişiklikten sonra `--load --replace` ile yeniden yükleyin.
 
 ## Eşiği ayarlama
 

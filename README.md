@@ -43,6 +43,8 @@ Ayrıntılı adımlar, Kaggle notebook sırası ve sorun giderme için
 | [`OLCUM_TASARIMI.md`](OLCUM_TASARIMI.md) | Hangi metrikler, neden, ve neyi söyleyemedikleri |
 | [`HIBRIT_ARAMA.md`](HIBRIT_ARAMA.md) | Vector + BM25 füzyonu, RRF |
 | [`GLM_VERIFIER.md`](GLM_VERIFIER.md) | Doğrulama katmanı |
+| [`ORNEK_HAFIZASI.md`](ORNEK_HAFIZASI.md) | Örnek hafızası ve ThinkRetrieve örnek bankası |
+| [`bank/ornek_bankasi.md`](bank/ornek_bankasi.md) | Örnek bankası: 140 adım adım çözümlü soru |
 
 ## Testler
 
@@ -58,6 +60,7 @@ bash tests/run_all.sh                  # hepsi (sahte GLM'i kendisi başlatır)
 | `tests.test_clients` | T1 streaming + reranker istemcisi: retry, kesik akış, geri düşüm | 93 |
 | `tests.test_documents` | parser → servis → OpenSearch yazımı → yükleme API'si | 92 |
 | `tests.test_qa_memory` | örnek hafızası, ara cevap → son cevap, admin API | 131 |
+| `tests.test_qa_bank` | örnek bankası: biçim, sızıntı denetimi, yükleme | 53 |
 | `tests.test_verifier` | GLM doğrulama (sahte GLM, `:9100`) | 92 |
 | `tests.test_thinkretrieve` | McNemar, mod koşusu, dekontaminasyon | 47 |
 
@@ -84,5 +87,10 @@ tools/
   bench_report.py        tek dosyalık HTML rapor
   check_glm.py           GLM teşhisi
   check_analyzer.py      Türkçe analyzer doğrulaması
+  qa_bank.py             örnek bankası denetimi ve hafızaya yükleme
+  qa_decontam.py         hafıza ↔ değerlendirme seti sızıntı denetimi
+bank/
+  ornek_bankasi.md       ThinkRetrieve örnek bankası (adım adım çözümlü)
+  DENETIM.md             son denetim raporu
 frontend/                tek sayfa arayüz, API ile aynı origin'den mount
 ```
