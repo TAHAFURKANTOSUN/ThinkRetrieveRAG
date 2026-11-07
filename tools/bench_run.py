@@ -5,6 +5,9 @@ Benchmark'i calistirir: her soruyu canli pipeline'dan gecirir.
     python tools/bench_run.py --limit 10     # once kucuk dene
     python tools/bench_run.py --no-answer    # sadece retrieval (hizli)
     python tools/bench_run.py --resume       # kaldigi yerden devam
+    python tools/bench_run.py --modes tts,sicl,rand,tr --limit 20
+                                             # ThinkRetrieve karsilastirmasi
+    python tools/bench_run.py --regrade      # kayitli cevaplari yeniden puanla
 
 Olculenler:
 
@@ -51,6 +54,13 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+
+import bench_data                          # noqa: E402
+
 
 OUT_DIR = os.path.join(BASE, "benchmark")
 
@@ -62,9 +72,10 @@ K_DEGERLERI = (1, 3, 5, 10)
 # ============================================================
 
 def dataset_yukle(limit=None):
-    """dataset.jsonl + review CSV'sindeki keep filtresini uygular."""
+    """Aktif sorular (tools/bench_data.py: JSONL + review CSV kararlari
+    ve duzeltmeleri). Doner: (kayitlar, elenen_sayisi)."""
 
-    jsonl_yol = os.path.join(OUT_DIR, "dataset.jsonl")
+    jsonl_yol = os.path.join(OUT_DIR, bench_data.JSONL_ADI)
 
     if not os.path.exists(jsonl_yol):
         raise SystemExit(
@@ -72,54 +83,18 @@ def dataset_yukle(limit=None):
             "Once uret: python tools/bench_generate.py"
         )
 
-    kayitlar = []
+    kayitlar, bilgi = bench_data.veri_seti_oku(OUT_DIR)
 
-    with open(jsonl_yol, encoding="utf-8") as f:
-        for satir in f:
-            satir = satir.strip()
-            if satir:
-                kayitlar.append(json.loads(satir))
+    bench_data.bilgiyi_yazdir(bilgi)
 
-    # Elle gozden gecirme sonucu
-    csv_yol = os.path.join(OUT_DIR, "dataset_review.csv")
-
-    elenen = 0
-
-    if os.path.exists(csv_yol):
-
-        keep = {}
-
-        with open(csv_yol, encoding="utf-8-sig", newline="") as f:
-            for satir in csv.DictReader(f):
-                deger = str(satir.get("keep", "1")).strip()
-                keep[satir["id"]] = deger not in ("0", "", "false", "False")
-
-        onceki = len(kayitlar)
-
-        kayitlar = [
-            k for k in kayitlar
-            if keep.get(k["id"], True)
-        ]
-
-        elenen = onceki - len(kayitlar)
-
-        if elenen:
-            print(f"Elle gozden gecirmede {elenen} soru elendi.")
-        else:
-            print(
-                "UYARI: review CSV'sinde hicbir soru elenmemis. "
-                "Gozden gecirdin mi?"
-            )
-
-    else:
-        print(
-            "UYARI: dataset_review.csv yok, tum sorular kullanilacak."
-        )
+    if bilgi["csv"] and not bilgi["elenen"]:
+        print("UYARI: review CSV'sinde hicbir soru elenmemis. "
+              "Gozden gecirdin mi?")
 
     if limit:
         kayitlar = kayitlar[:limit]
 
-    return kayitlar, elenen
+    return kayitlar, bilgi["elenen"]
 
 
 # ============================================================
@@ -171,8 +146,8 @@ def persentil(degerler, p):
 # ============================================================
 # THINKRETRIEVE KARSILASTIRMASI (arXiv:2608.10928, Tablo 1)
 # ============================================================
-# Ayni soru, ayni retrieval ve ayni context ile bes mod:
-#   st    standart tek tur (bugunku ara cevap)
+# Ayni soru, ayni retrieval ve AYNI CONTEXT ile bes mod:
+#   st    standart tek tur (ara cevap)
 #   tts   orneksiz ikinci tur: "tekrar kontrol et" (sequential TTS)
 #   sicl  3 benzer ornek ILK istekte, tek tur (static input-level ICL)
 #   rand  rastgele ornekle ikinci tur (anlamsal alaka yok)
@@ -180,14 +155,36 @@ def persentil(degerler, p):
 #         cevap, QA_MAX_STEPS adim, ornek tekrari yok)
 # Her mod altin cevaba gore GLM ile puanlanir (verifier.grade_against_gold).
 #
-# tr, esik UYGULANMADAN calistirilir ve ilk adimdaki en iyi ornegin
-# benzerligi kaydedilir; boylece farkli QA_MIN_SIMILARITY degerleri
-# tekrar kosmadan simule edilebilir (esik_taramasi): esigi gecmeyen
-# soruda canli sistem ikinci turu calistirmaz, yani sonuc = st.
+# ADALET KURALLARI (kod incelemesi 2026-09-26, bulgu 8):
+#
+# 1. Ortak context (--context esit, varsayilan). T1 sunucusu 4000
+#    token'dan uzun istegi reddettigi icin ikinci tur ve S-ICL
+#    istekleri context'i kirpiyordu: 9000 karakterlik context'ten st
+#    9000, tts ~7100, tr/rand ~4600 karakter goruyordu. "TR, TTS'i
+#    gecti mi" sorusu ornegin etkisiyle kisalan context'in etkisini
+#    karistiriyordu. Artik context, istenen modlarin en kotu durum
+#    butcelerinin en kucugune kirpilir ve st dahil HER MOD onu gorur
+#    (gerekirse st o context'le yeniden uretilir). --context canli
+#    eski (canli sisteme benzeyen) davranisa doner.
+#
+# 2. Ayni payda. Bir modun T1 cagrisi basarisiz olursa soru o modun
+#    paydasindan DUSMUYOR: canli sistem ikinci tur hata verince ara
+#    cevabi gosterdigi gibi cevap = st (yedek_<mod> isaretli). Uzun
+#    prompt'lu sicl/tr 4000 token sinirina daha sik takildigi icin
+#    eskiden kayip rastgele degildi ve basliktaki yuzdeler yaniltiyordu.
+#
+# 3. Durust esik taramasi. tr esiksiz calisir, her adimda kullanilan
+#    orneklerin benzerlikleri kaydedilir (tr_benzerlikler). Bir esikte
+#    canli sistem: ilk adimda esigi gecen ornek yoksa ikinci tur yok
+#    (= st); kullanilan ornekler esigi geciyorsa ayni cevap (= tr);
+#    ikisinin arasi (ornegin 2. ornek esigin altinda) simule EDILEMEZ
+#    ve "belirsiz" sayilir. Eskiden yalnizca 1. ornege bakiliyordu.
 
 MODLAR = ("st", "tts", "sicl", "rand", "tr")
 
 ESIK_TARAMASI = (0.40, 0.50, 0.60, 0.70, 0.80)
+
+SICL_ORNEK = 3
 
 
 def mcnemar_p(b, c):
@@ -231,8 +228,24 @@ def _eslestir(satirlar, a, b):
     return n, yardim, zarar
 
 
+def _tr_adimlari(satir):
+    """Adim adim kullanilan orneklerin benzerlikleri.
+
+    Eski satirlarda yalnizca ilk ornegin benzerligi var (tr_benzerlik).
+    """
+
+    adimlar = satir.get("tr_benzerlikler")
+
+    if adimlar is not None:
+        return adimlar
+
+    ilk = satir.get("tr_benzerlik")
+
+    return [[ilk]] if ilk is not None else []
+
+
 def esik_taramasi(satirlar, esikler=ESIK_TARAMASI):
-    """tr'yi farkli esiklerle simule eder."""
+    """Canli sistemi (QA_MIN_SIMILARITY) farkli esiklerle simule eder."""
 
     uygun = [
         s for s in satirlar
@@ -246,23 +259,44 @@ def esik_taramasi(satirlar, esikler=ESIK_TARAMASI):
         if not uygun:
             break
 
-        dogru = tetik = 0
+        dogru = tetik = belirsiz = n = 0
 
         for s in uygun:
 
-            benzerlik = s.get("tr_benzerlik")
-            calisir = benzerlik is not None and benzerlik >= esik
+            adimlar = _tr_adimlari(s)
+            ilk = [b for b in (adimlar[0] if adimlar else []) if b is not None]
 
-            tetik += calisir
-            dogru += bool(s["dogru_tr"] if calisir else s["dogru_st"])
+            if not ilk or max(ilk) < esik:
+                # canli sistem ikinci turu calistirmaz
+                n += 1
+                dogru += bool(s["dogru_st"])
+
+            elif all(b is not None and b >= esik for adim in adimlar for b in adim):
+                # canli sistem ayni ornekleri kullanirdi
+                n += 1
+                tetik += 1
+                dogru += bool(s["dogru_tr"])
+
+            else:
+                belirsiz += 1
 
         sonuc.append({
             "esik": esik,
-            "dogruluk": yuzde(dogru, len(uygun)),
-            "tetiklenme": yuzde(tetik, len(uygun)),
+            "n": n,
+            "dogruluk": yuzde(dogru, n),
+            "tetiklenme": yuzde(tetik, n),
+            "belirsiz": belirsiz,
         })
 
     return sonuc
+
+
+def _satir_modlari(satir):
+    """Satirda kosulmus modlar (eski satirlarda dogru_* alanlarindan)."""
+
+    return satir.get("modlar") or [
+        m for m in MODLAR if f"dogru_{m}" in satir
+    ]
 
 
 def mod_ozeti(satirlar):
@@ -286,6 +320,8 @@ def mod_ozeti(satirlar):
         ozet["dogruluk"][m] = {
             "n": len(puanli),
             "yuzde": yuzde(sum(1 for s in puanli if s[f"dogru_{m}"]), len(puanli)),
+            # T1 hatasinda st'ye dusulen soru sayisi (bulgu 8)
+            "yedek": sum(1 for s in puanli if s.get(f"yedek_{m}")),
         }
 
     ciftler = [("st", m) for m in modlar if m != "st"]
@@ -326,13 +362,82 @@ def mod_ozeti(satirlar):
             if any(s.get(f"dogru_{m}") is not None for s in grup)
         }
 
+    contextler = [
+        s["mod_context"] for s in satirlar
+        if isinstance(s.get("mod_context"), (int, float))
+    ]
+
+    if contextler:
+        ozet["mod_context_ortalama"] = round(sum(contextler) / len(contextler))
+        ozet["st_yeniden"] = sum(1 for s in satirlar if s.get("st_yeniden"))
+
     if "tr" in modlar and "st" in modlar:
         ozet["esik_taramasi"] = esik_taramasi(satirlar)
 
     return ozet
 
 
-def modlari_calistir(kayit, context, st_cevap, modlar, bag):
+def puanla(soru, altin, cevaplar, grade):
+    """Mod cevaplarini altin cevaba gore puanlar.
+
+    Ayni metin (yedek ya da ikinci tur tetiklenmemis -> st ile ayni)
+    bir kez puanlanir: kota harcanmaz, eslestirmede gurultu olusmaz.
+    Doner: satira eklenecek alanlar.
+    """
+
+    out = {}
+    onbellek = {}
+
+    for mod, cevap in cevaplar.items():
+
+        if not cevap:
+            out[f"dogru_{mod}"] = None
+            continue
+
+        if cevap not in onbellek:
+            onbellek[cevap] = grade(soru, altin, cevap)
+
+        puan = onbellek[cevap]
+
+        out[f"dogru_{mod}"] = puan["dogru"]
+        out[f"puan_{mod}"] = puan["puan"]
+        out[f"puan_durum_{mod}"] = (
+            None if puan["durum"] == "ok" else puan["durum"]
+        )
+
+    return out
+
+
+def mod_contexti(soru, context, modlar, bag):
+    """--context esit: istenen modlarin hepsine sigan ortak context."""
+
+    qa = bag["qa_memory"]
+
+    butceler = [len(context)]
+
+    if "tts" in modlar:
+        butceler.append(qa.refine_context_budget(
+            soru, bag["SYSTEM_PROMPT"], n_examples=0))
+
+    if "rand" in modlar or "tr" in modlar:
+        butceler.append(qa.refine_context_budget(
+            soru, bag["SYSTEM_PROMPT"]))
+
+    if "sicl" in modlar:
+        butceler.append(qa.sicl_context_budget(
+            soru, bag["SYSTEM_PROMPT"], bag["build_user_prompt"], SICL_ORNEK))
+
+    butce = min(butceler)
+
+    if butce >= len(context):
+        return context
+
+    # _clip " [...]" ekler; -6 ile prompt kurulurken ikinci kez
+    # kirpilmaz (modlar bu metni AYNEN gorur).
+    return qa._clip(context, butce - len(" [...]"))
+
+
+def modlari_calistir(kayit, context, st_cevap, modlar, bag, esit_context=True):
     """Bir soru icin istenen modlari uretir ve altin cevaba gore
     puanlar. bag: gerekli fonksiyon/modul referanslari (import
     maliyeti main'de odeniyor, testte sahtelenebilsin diye).
@@ -347,7 +452,45 @@ def modlari_calistir(kayit, context, st_cevap, modlar, bag):
     # Kendi sorusu ornek olarak gelmesin (tam eslesme sizintisi)
     kendi = [qa.qa_id_for(soru)]
 
-    out = {}
+    out = {"modlar": list(modlar)}
+
+    # ----------------------------------------------------------
+    # Ortak context + ona ait st cevabi
+    # ----------------------------------------------------------
+
+    ctx = mod_contexti(soru, context, modlar, bag) if esit_context else context
+
+    out["mod_context"] = len(ctx)
+
+    if ctx is not context:
+
+        # st, modlarin gordugu context'le yeniden uretilir; ikinci
+        # tur modlari bu cevabi ara cevap olarak alir.
+        t0 = time.perf_counter()
+
+        try:
+            st_cevap = bag["chat_with_t1"](
+                messages=[
+                    {"role": "system", "content": bag["SYSTEM_PROMPT"]},
+                    {"role": "user",
+                     "content": bag["build_user_prompt"](ctx, soru)},
+                ],
+                temperature=0.2,
+            )["content"]
+        except bag["T1Error"] as exc:
+            st_cevap = None
+            out["hata_st"] = str(exc)[:200]
+
+        out["t_st"] = round(time.perf_counter() - t0, 2)
+        out["st_yeniden"] = True
+
+        if not st_cevap:
+            out.setdefault("hata_st", "bos")
+            for mod in modlar:
+                out[f"dogru_{mod}"] = None
+            return out
+
+        out["cevap_st"] = st_cevap
 
     cevaplar = {"st": st_cevap}
 
@@ -357,37 +500,39 @@ def modlari_calistir(kayit, context, st_cevap, modlar, bag):
             continue
 
         t0 = time.perf_counter()
+        cevap, hata = None, None
 
         try:
 
             if mod == "tts":
 
-                cevap, _, hata, _ = bag["refine_step"](soru, context, st_cevap, [])
+                cevap, _, hata, _ = bag["refine_step"](soru, ctx, st_cevap, [])
 
             elif mod == "rand":
 
                 ornekler = qa.random_examples(k=qa.QA_MAX_EXAMPLES, exclude_ids=kendi)
                 out["rand_ornek"] = [e.get("qa_id") for e in ornekler]
-                cevap, _, hata, _ = bag["refine_step"](soru, context, st_cevap, ornekler)
+                cevap, _, hata, _ = bag["refine_step"](soru, ctx, st_cevap, ornekler)
 
             elif mod == "sicl":
 
                 ornekler = qa.find_similar(
-                    soru, k=3, min_similarity=-1.0, exclude_ids=kendi
-                )[:3]
+                    soru, k=SICL_ORNEK, min_similarity=-1.0, exclude_ids=kendi
+                )[:SICL_ORNEK]
                 out["sicl_ornek"] = [e.get("qa_id") for e in ornekler]
                 messages, _ = qa.build_sicl_messages(
-                    soru, context, ornekler,
+                    soru, ctx, ornekler,
                     bag["SYSTEM_PROMPT"], bag["build_user_prompt"],
                 )
                 cevap = bag["chat_with_t1"](messages=messages, temperature=0.2)["content"]
-                hata = None
 
             elif mod == "tr":
 
-                cevap, hata = st_cevap, None
+                cevap = st_cevap
                 kullanilan = list(kendi)
                 out["tr_ornek"] = []
+                out["tr_benzerlikler"] = []
+                out["tr_adim"] = 0
 
                 for adim in range(qa.QA_MAX_STEPS):
 
@@ -402,13 +547,27 @@ def modlari_calistir(kayit, context, st_cevap, modlar, bag):
                     if adim == 0:
                         out["tr_benzerlik"] = ornekler[0]["similarity"]
 
-                    yeni, used, hata, _ = bag["refine_step"](soru, context, cevap, ornekler)
+                    try:
+                        yeni, used, adim_hata, _ = bag["refine_step"](
+                            soru, ctx, cevap, ornekler)
+                    except bag["T1Error"] as exc:
+                        yeni, used, adim_hata = None, [], str(exc)
 
-                    if hata:
+                    if adim_hata or not yeni:
+                        if adim == 0:
+                            hata = adim_hata or "bos"
+                        else:
+                            # Onceki adimin cevabi gecerli (canli sistem
+                            # gibi); eskiden tum tr sonucu atiliyordu.
+                            out["tr_hata_adim"] = adim + 1
                         break
 
                     kullanilan += [e.get("qa_id") for e in used]
                     out["tr_ornek"] += [e.get("qa_id") for e in used]
+                    out["tr_benzerlikler"].append([
+                        e.get("similarity") for e in used
+                    ])
+                    out["tr_adim"] = adim + 1
                     cevap = yeni
 
             else:
@@ -420,29 +579,114 @@ def modlari_calistir(kayit, context, st_cevap, modlar, bag):
         out[f"t_{mod}"] = round(time.perf_counter() - t0, 2)
 
         if hata or not cevap:
+            # Ayni payda: canli sistem ikinci tur hata verince ara
+            # cevabi gosterir. Kac kez oldugu ozette raporlanir.
             out[f"hata_{mod}"] = str(hata or "bos")[:200]
-            cevaplar[mod] = None
-            continue
+            out[f"yedek_{mod}"] = True
+            cevap = st_cevap
 
         cevaplar[mod] = cevap
         out[f"cevap_{mod}"] = cevap
 
     # Puanlama (altin cevap yoksa dogru_* = None, olcumden dislanir)
-    for mod, cevap in cevaplar.items():
-
-        if cevap is None:
-            out[f"dogru_{mod}"] = None
-            continue
-
-        puan = bag["grade"](soru, altin, cevap)
-
-        out[f"dogru_{mod}"] = puan["dogru"]
-        out[f"puan_{mod}"] = puan["puan"]
-
-        if puan["durum"] != "ok":
-            out[f"puan_durum_{mod}"] = puan["durum"]
+    out.update(puanla(soru, altin, cevaplar, bag["grade"]))
 
     return out
+
+
+def yeniden_puanla(satir, kayit, grade, juri=None):
+    """Kayitli cevaplari (T1 CAGRISI YAPMADAN) yeniden puanlar.
+
+    Puanlama kota/ag yuzunden basarisiz olduysa ya da altin cevap
+    sonradan duzeltildiyse --resume bunu kullanir. Doner: yeni satir.
+    """
+
+    yeni = dict(satir)
+
+    # st, modlarin gordugu context'le yeniden uretildiyse O puanlanir;
+    # canli (tam context) cevap degil.
+    st = satir.get("cevap_st") if satir.get("st_yeniden") else satir.get("cevap")
+
+    cevaplar = {
+        mod: (st if mod == "st" else satir.get(f"cevap_{mod}"))
+        for mod in _satir_modlari(satir)
+    }
+
+    yeni.update(puanla(kayit["soru"], kayit.get("altin_cevap"), cevaplar, grade))
+
+    yeni["altin_imza"] = bench_data.altin_imzasi(kayit)
+    yeni["yeniden_puanlandi"] = int(time.time())
+
+    if juri is not None:
+        yeni["juri"] = juri
+
+    return yeni
+
+
+def puanlama_eksik(satir, kayit, juri=None):
+    """Altin cevap var ama puanlama tamam degil, altin degismis ya da
+    satir baska bir juri modeliyle puanlanmis."""
+
+    if not kayit.get("altin_cevap"):
+        return False
+
+    if satir.get("altin_imza") != bench_data.altin_imzasi(kayit):
+        return True
+
+    # Juri modeli degisince kalan satirlar da yeniden puanlanir; yarida
+    # kalan --regrade --resume ile tamamlanir ve ozet iki juriyi karistirmaz.
+    if juri is not None and satir.get("juri") != juri:
+        return True
+
+    return any(
+        satir.get(f"dogru_{m}") is None for m in _satir_modlari(satir)
+    )
+
+
+def satir_durumu(satir, kayit, modlar, cevap_var, juri=None):
+    """Resume karari: "yeni" (bastan calistir) | "puanla" (yalnizca
+    GLM puanlamasi) | "tamam"."""
+
+    if satir is None:
+        return "yeni"
+
+    # Veri seti yeniden uretildiyse ayni id baska bir soru olabilir
+    if satir.get("veri_imza") != bench_data.soru_imzasi(kayit):
+        return "yeni"
+
+    # Gecici hatalar tekrar denenir (eskiden "yapildi" sayiliyordu)
+    if "hata_retrieval" in satir or "hata" in satir:
+        return "yeni"
+
+    if cevap_var and ("hata_t1" in satir or not satir.get("cevap")):
+        return "yeni"
+
+    # Yargic (GLM) kota yuzunden calismadi ve modlar da kosulmadi
+    # (kota yargicta bittiyse modlar atlanir): yalnizca st yeniden.
+    # Modlar kosulup puanlandiysa satir atilmaz; yalnizca verdict eksik.
+    if (
+        cevap_var
+        and satir.get("verifier_status") == "rate_limited"
+        and not satir.get("modlar")
+    ):
+        return "yeni"
+
+    if modlar:
+
+        if "hata_st" in satir:
+            return "yeni"
+
+        if set(modlar) - set(_satir_modlari(satir)):
+            return "yeni"
+
+        if puanlama_eksik(satir, kayit, juri):
+            return "puanla"
+
+    return "tamam"
+
+
+def gunluk_kota_bitti(glm_client):
+    return (glm_client.last_rate_limit or {}).get("scope") == "day"
 
 
 # ============================================================
@@ -525,11 +769,38 @@ def main():
                              "st,tts,sicl,rand,tr (bos = sadece st). "
                              "Altin cevap gerektirir.")
     parser.add_argument("--allow-leak", action="store_true",
-                        help="benchmark kaynakli ornekleri DISLAMA "
-                             "(sizintili olcum; onerilmez)")
+                        help="benchmark kaynakli ornekleri DISLAMA ve "
+                             "sizinti on kontrolunu atla (onerilmez)")
+    parser.add_argument("--context", choices=("esit", "canli"),
+                        default="esit",
+                        help="esit: tum modlar ayni (kirpilmis) context'i "
+                             "gorur (varsayilan, adil karsilastirma); "
+                             "canli: her mod canli sistemdeki gibi kendi "
+                             "butcesine kirpar")
+    parser.add_argument("--regrade", action="store_true",
+                        help="yalnizca kayitli cevaplari yeniden puanla "
+                             "(T1 cagrisi yok; jüri modeli degisince)")
     args = parser.parse_args()
 
     os.makedirs(OUT_DIR, exist_ok=True)
+
+    cevap_var = not args.no_answer
+
+    modlar = [m.strip() for m in args.modes.split(",") if m.strip()]
+
+    bilinmeyen = [m for m in modlar if m not in MODLAR]
+
+    if bilinmeyen:
+        raise SystemExit(f"Bilinmeyen mod: {bilinmeyen}. Gecerli: {MODLAR}")
+
+    if modlar and not cevap_var:
+        raise SystemExit("--modes cevap uretimi gerektirir (--no-answer ile olmaz).")
+
+    if args.regrade and not cevap_var:
+        raise SystemExit("--regrade GLM puanlamasi gerektirir (--no-answer ile olmaz).")
+
+    if modlar and "st" not in modlar:
+        modlar.insert(0, "st")
 
     # O2: --limit RESUME'DAN SONRA uygulanacak. Eskiden
     # dataset_yukle(limit) ilk N kaydi aliyordu, sonra resume
@@ -547,22 +818,22 @@ def main():
     # ----------------------------------------------------------
     # Resume
     # ----------------------------------------------------------
+    # Satirlar yalnizca id ile degil SORU IMZASIYLA eslesir: veri seti
+    # yeniden uretilince (id'ler yine q0001...) eski sorularin
+    # sonuclari yeni sorularinmis gibi sayiliyordu. Puanlamasi
+    # basarisiz satir (GLM kotasi) artik "yapildi" sayilmiyor; kayitli
+    # cevaplari T1'e gitmeden yeniden puanlanir.
 
     sonuc_yol = os.path.join(OUT_DIR, "results.jsonl")
 
-    tamamlanan = set()
+    onceki = {}
 
-    if args.resume and os.path.exists(sonuc_yol):
-        with open(sonuc_yol, encoding="utf-8") as f:
-            for satir in f:
-                satir = satir.strip()
-                if satir:
-                    try:
-                        tamamlanan.add(json.loads(satir)["id"])
-                    except (json.JSONDecodeError, KeyError):
-                        pass
+    if (args.resume or args.regrade) and os.path.exists(sonuc_yol):
 
-        print(f"Resume: {len(tamamlanan)} soru zaten yapilmis.")
+        onceki = {
+            s.get("id"): s
+            for s in bench_data.son_satirlar(bench_data.sonuclari_oku(sonuc_yol))
+        }
 
     elif os.path.exists(sonuc_yol):
 
@@ -573,7 +844,44 @@ def main():
         os.replace(sonuc_yol, yedek)
         print(f"Onceki sonuclar yedeklendi: {os.path.basename(yedek)}")
 
-    kalan = [k for k in kayitlar if k["id"] not in tamamlanan]
+    # --resume/--regrade'de --modes unutulursa onceki kosunun modlari
+    # kullanilir; yoksa yeni satirlar modsuz kosar ve tablo karisik
+    # veriden cikar (--regrade'de st hatasi olan satirlar da elenmez).
+    if (args.resume or args.regrade) and not modlar and cevap_var:
+
+        onceki_modlar = [
+            tuple(s["modlar"]) for s in onceki.values() if s.get("modlar")
+        ]
+
+        if onceki_modlar:
+            modlar = list(max(set(onceki_modlar), key=onceki_modlar.count))
+            print(f"--modes verilmedi; onceki kosunun modlari kullaniliyor: "
+                  f"{','.join(modlar)}")
+
+    # Puanlayan juri modeli (satirlara yazilir; degisirse yeniden puanlama)
+    juri = (os.getenv("GLM_MODEL", "").strip() or None) if cevap_var else None
+
+    durum = {
+        k["id"]: satir_durumu(onceki.get(k["id"]), k, modlar, cevap_var, juri)
+        for k in kayitlar
+    }
+
+    if args.regrade:
+        puanlanacak = [
+            k for k in kayitlar
+            if durum[k["id"]] in ("puanla", "tamam")
+            and _satir_modlari(onceki[k["id"]])
+        ]
+        kalan = []
+    else:
+        puanlanacak = [k for k in kayitlar if durum[k["id"]] == "puanla"]
+        kalan = [k for k in kayitlar if durum[k["id"]] == "yeni"]
+
+    if onceki:
+        tamam = sum(1 for d in durum.values() if d == "tamam")
+        print(f"Resume: {tamam} soru tamam, {len(puanlanacak)} yalnizca "
+              f"puanlanacak, {len(kalan)} calistirilacak "
+              "(yeni, hatali ya da veri seti degismis).")
 
     if args.limit:
         kalan = kalan[:args.limit]
@@ -598,8 +906,6 @@ def main():
         MAX_CONTEXT_CHARS,
     )
 
-    cevap_var = not args.no_answer
-
     if cevap_var:
         from app.t1_client_streaming import (  # noqa: E402
             chat_with_t1, T1Error
@@ -607,18 +913,42 @@ def main():
         from app import verifier               # noqa: E402
         from app import glm_client             # noqa: E402
 
-    modlar = [m.strip() for m in args.modes.split(",") if m.strip()]
+        # Toplu kosu: 429'da bekle (canli sohbette 0)
+        glm_client.GLM_RATE_LIMIT_WAIT = max(glm_client.GLM_RATE_LIMIT_WAIT, 90)
 
-    bilinmeyen = [m for m in modlar if m not in MODLAR]
+    kota_bitti = False
 
-    if bilinmeyen:
-        raise SystemExit(f"Bilinmeyen mod: {bilinmeyen}. Gecerli: {MODLAR}")
+    # ----------------------------------------------------------
+    # Yalnizca puanlama (T1 yok)
+    # ----------------------------------------------------------
 
-    if modlar and not cevap_var:
-        raise SystemExit("--modes cevap uretimi gerektirir (--no-answer ile olmaz).")
+    if puanlanacak:
 
-    if modlar and "st" not in modlar:
-        modlar.insert(0, "st")
+        print(f"Yeniden puanlama: {len(puanlanacak)} soru (kayitli "
+              "cevaplar, T1 cagrisi yok)")
+
+        with open(sonuc_yol, "a", encoding="utf-8") as cikti:
+
+            for index, kayit in enumerate(puanlanacak, start=1):
+
+                glm_client.last_rate_limit.clear()
+
+                yeni = yeniden_puanla(
+                    onceki[kayit["id"]], kayit, verifier.grade_against_gold,
+                    juri=juri,
+                )
+
+                cikti.write(json.dumps(yeni, ensure_ascii=False) + "\n")
+                cikti.flush()
+
+                print(f"  [{index}/{len(puanlanacak)}] {kayit['id']} " + " ".join(
+                    f"{m}={'+' if yeni.get(f'dogru_{m}') else ('-' if yeni.get(f'dogru_{m}') is False else '?')}"
+                    for m in _satir_modlari(yeni)
+                ))
+
+                if gunluk_kota_bitti(glm_client):
+                    kota_bitti = True
+                    break
 
     bag = None
 
@@ -638,8 +968,30 @@ def main():
         if not args.allow_leak and "benchmark" not in qa_memory.QA_EXCLUDE_SOURCES:
             qa_memory.QA_EXCLUDE_SOURCES = list(qa_memory.QA_EXCLUDE_SOURCES) + ["benchmark"]
 
-        # Toplu kosu: 429'da bekle (canli sohbette 0)
-        glm_client.GLM_RATE_LIMIT_WAIT = max(glm_client.GLM_RATE_LIMIT_WAIT, 90)
+        # Sizinti on kontrolu (bulgu 9): modlarin gorebildigi ornekler
+        # arasinda bir test sorusuna birebir ayni ya da > esik benzer
+        # olan varsa olcum baslamaz. Eskiden yalnizca kendi sorusunun
+        # tam kimligi dislaniyordu; qa_decontam hic calistirilmasa da
+        # kosu basliyordu.
+        if kalan and not args.allow_leak:
+
+            import qa_decontam                  # noqa: E402
+
+            sizinti = qa_decontam.sizinti_on_kontrol(kayitlar)
+
+            if sizinti:
+                print()
+                print(f"SIZINTI: {len(sizinti)} ornek bir test sorusuna "
+                      f"> {qa_decontam.ESIK} benziyor:")
+                for test_id, qa_id, benzerlik, kaynak in sizinti[:10]:
+                    print(f"  {test_id:<10} {benzerlik:.3f}  [{kaynak}] {qa_id}")
+                raise SystemExit(
+                    "\nDURDURULDU: olcum sizintili olur.\n"
+                    "Temizle: python tools/qa_decontam.py --apply\n"
+                    "Yine de calistirmak icin: --allow-leak"
+                )
+
+            print("Sizinti on kontrolu: temiz.")
 
         bag = {
             "qa_memory": qa_memory,
@@ -653,6 +1005,14 @@ def main():
 
         print(f"Modlar: {', '.join(modlar)}  (soru basina {len(modlar)} "
               f"cevap + {len(modlar)} puanlama; T1 ~60 sn/cagri)")
+
+        if args.context == "esit" and kalan:
+            ornek_ctx = mod_contexti(
+                kalan[0]["soru"], "x" * MAX_CONTEXT_CHARS, modlar, bag
+            )
+            print(f"Ortak context: tum modlar ~{len(ornek_ctx)} karakter "
+                  f"goruyor (canli sistem {MAX_CONTEXT_CHARS}); st gerekirse "
+                  "bu context'le yeniden uretilir. Eski davranis: --context canli")
         print(f"Ornek dislama: {qa_memory.QA_EXCLUDE_SOURCES or '-'}  "
               f"sorgu modu: {qa_memory.QA_QUERY_MODE}  adim: {qa_memory.QA_MAX_STEPS}")
 
@@ -681,6 +1041,10 @@ def main():
         "cevap": cevap_var,
     }
 
+    if modlar:
+        yapilandirma["modlar"] = modlar
+        yapilandirma["mod_context"] = args.context
+
     yapilandirma_imza = hashlib.sha1(
         json.dumps(yapilandirma, sort_keys=True).encode()
     ).hexdigest()[:10]
@@ -701,16 +1065,24 @@ def main():
 
     baslangic = time.time()
 
+    if kota_bitti:
+        kalan = []
+
     with open(sonuc_yol, "a", encoding="utf-8") as cikti:
 
         for index, kayit in enumerate(kalan, start=1):
 
+            if cevap_var:
+                glm_client.last_rate_limit.clear()
+
             satir = {
                 "id": kayit["id"],
+                "veri_imza": bench_data.soru_imzasi(kayit),
+                "altin_imza": bench_data.altin_imzasi(kayit),
                 "soru": kayit["soru"],
                 "tip": kayit.get("tip"),
                 "zorluk": kayit.get("zorluk"),
-                "beklenen_chunk_id": kayit["beklenen_chunk_id"],
+                "beklenen_chunk_id": kayit.get("beklenen_chunk_id"),
                 "beklenen_parent_id": kayit.get("beklenen_parent_id"),
                 "beklenen_belge": kayit.get("beklenen_belge"),
                 "beklenen_sayfa": kayit.get("beklenen_sayfa"),
@@ -794,7 +1166,7 @@ def main():
                 or zamanlar.get("bm25_ok") is False
             )
 
-            rank = rank_bul(children, kayit["beklenen_chunk_id"])
+            rank = rank_bul(children, kayit.get("beklenen_chunk_id"))
 
             satir["rank"] = rank
             satir["dondurulen"] = len(children)
@@ -919,13 +1291,21 @@ def main():
                         dogrulama.get("unsupported_claims") or []
                     )
 
-                # ThinkRetrieve karsilastirmasi (ayni context)
-                if modlar and satir.get("cevap"):
+                # ThinkRetrieve karsilastirmasi (ayni context). Yargic
+                # gunluk kotaya takildiysa modlar atlanir: puanlanamazlar,
+                # T1 zamani bosa gider.
+                if modlar and satir.get("cevap") and not gunluk_kota_bitti(glm_client):
 
                     satir["zorluk"] = kayit.get("zorluk")
                     satir.update(
-                        modlari_calistir(kayit, context, satir["cevap"], modlar, bag)
+                        modlari_calistir(
+                            kayit, context, satir["cevap"], modlar, bag,
+                            esit_context=(args.context == "esit"),
+                        )
                     )
+
+                    if juri is not None:
+                        satir["juri"] = juri
 
             cikti.write(json.dumps(satir, ensure_ascii=False) + "\n")
             cikti.flush()
@@ -942,10 +1322,26 @@ def main():
                 f" {verdict:<14} kalan ~{kalan_sure / 60:.0f} dk"
             )
 
+            # GLM gunluk kotasi bittiyse devam etmek T1 zamanini bosa
+            # harcar: cevaplar uretilir ama puanlanamaz. Satir yazildi;
+            # --resume yalnizca puanlamayi tekrarlar.
+            if cevap_var and gunluk_kota_bitti(glm_client):
+                kota_bitti = True
+                break
+
+    if kota_bitti:
+        print()
+        print("DURDU: GLM gunluk kotasi doldu "
+              f"({glm_client.last_rate_limit.get('message')}).")
+        print("Kota yenilenince: python tools/bench_run.py --resume "
+              + (f"--modes {','.join(modlar)}" if modlar else ""))
+        print("(puanlanamayan satirlar T1'e gitmeden yeniden puanlanir; "
+              "juri modeli degistiyse --regrade'in kalan satirlari da)")
+
     print()
     print("Ozetleniyor...")
 
-    ozetle(sonuc_yol, top_k, elenen)
+    ozetle(sonuc_yol, top_k, elenen, kayitlar)
 
 
 # ============================================================
@@ -967,15 +1363,22 @@ def meta_oku():
         return {}
 
 
-def ozetle(sonuc_yol, top_k, elenen=0):
+def ozetle(sonuc_yol, top_k, elenen=0, kayitlar=None):
+    """kayitlar verilirse yalnizca GUNCEL veri setine ait satirlar
+    (id + soru imzasi) ozetlenir; ayni id icin son satir gecerlidir."""
 
-    satirlar = []
+    satirlar = bench_data.sonuclari_oku(sonuc_yol)
 
-    with open(sonuc_yol, encoding="utf-8") as f:
-        for satir in f:
-            satir = satir.strip()
-            if satir:
-                satirlar.append(json.loads(satir))
+    bayat = 0
+
+    if kayitlar is not None:
+        satirlar, bayat = bench_data.guncel_satirlar(satirlar, kayitlar)
+    else:
+        satirlar = bench_data.son_satirlar(satirlar)
+
+    if bayat:
+        print(f"NOT: {bayat} satir ozete katilmadi (veri seti degismis, "
+              "soru elenmis ya da eski surumden kalma).")
 
     if not satirlar:
         raise SystemExit("Sonuc yok.")
@@ -1059,6 +1462,7 @@ def ozetle(sonuc_yol, top_k, elenen=0):
         ),
         "hata_t1": sum(1 for s in satirlar if "hata_t1" in s),
         "elenen_soru": elenen,
+        "bayat_satir": bayat,
         "top_k": top_k,
         "belge_filtresi": meta.get("belge_filtresi"),
         "kapsanan_belgeler": meta.get("kapsanan_belgeler", []),
@@ -1295,6 +1699,21 @@ def ozetle(sonuc_yol, top_k, elenen=0):
     modlar_ozet = mod_ozeti(satirlar)
 
     if modlar_ozet:
+
+        juriler = {}
+        for s in satirlar:
+            if s.get("modlar"):
+                j = s.get("juri") or "-"
+                juriler[j] = juriler.get(j, 0) + 1
+
+        modlar_ozet["juriler"] = juriler
+
+        if len(juriler) > 1:
+            print()
+            print("UYARI: dogruluk puanlari BIRDEN FAZLA juri modelinden "
+                  f"geliyor: {juriler}. Tamamlamak icin: --resume "
+                  "(ya da --regrade).")
+
         ozet["modlar"] = modlar_ozet
 
     # ---- yaz ----
@@ -1477,7 +1896,14 @@ def modlari_yazdir(m):
     print("=" * 62)
 
     for mod, d in m["dogruluk"].items():
-        print(f"  {MOD_ADLARI.get(mod, mod):<26} %{d['yuzde']:<6} (n={d['n']})")
+        yedek = (f"  ({d['yedek']} soruda T1 hatasi -> st cevabi)"
+                 if d.get("yedek") else "")
+        print(f"  {MOD_ADLARI.get(mod, mod):<26} %{d['yuzde']:<6} (n={d['n']}){yedek}")
+
+    if m.get("mod_context_ortalama"):
+        print(f"  ortak context ~{m['mod_context_ortalama']} karakter"
+              + (f"; st {m['st_yeniden']} soruda bu context'le yeniden uretildi"
+                 if m.get("st_yeniden") else ""))
 
     if m.get("karsilastirma"):
         print()
@@ -1496,10 +1922,13 @@ def modlari_yazdir(m):
 
     if m.get("esik_taramasi"):
         print()
-        print("  QA_MIN_SIMILARITY taramasi (tr esigi gecmezse st):")
+        print("  QA_MIN_SIMILARITY taramasi (canli sistem simulasyonu):")
         for e in m["esik_taramasi"]:
+            belirsiz = (f"  belirsiz {e['belirsiz']}" if e.get("belirsiz") else "")
             print(f"    esik {e['esik']:.2f}  dogruluk %{e['dogruluk']:<6}"
-                  f" ikinci tur %{e['tetiklenme']}")
+                  f" ikinci tur %{e['tetiklenme']:<6} n={e.get('n', '-')}{belirsiz}")
+        print("    (belirsiz: kullanilan orneklerin bir kismi esigin altinda;")
+        print("     canli sistem daha az ornekle calisirdi, simule edilemez)")
 
     print()
     print("  Okuma: TR, TTS ve Rand'i gecmiyorsa kazanc ornekten degil")

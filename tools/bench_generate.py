@@ -30,12 +30,11 @@ adimi bunu bir olcude dengeliyor.
 """
 
 import argparse
-import csv
-import json
 import os
 import random
 import re
 import sys
+import time
 
 from dotenv import load_dotenv
 
@@ -46,6 +45,13 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 if BASE not in sys.path:
     sys.path.insert(0, BASE)
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+
+import bench_data                          # noqa: E402
 
 
 from app.opensearch.client import (      # noqa: E402
@@ -586,41 +592,6 @@ def main():
         raise SystemExit("Hic soru uretilemedi.")
 
     # ------------------------------------------------------------
-    # JSONL
-    # ------------------------------------------------------------
-
-    jsonl_yol = os.path.join(OUT_DIR, "dataset.jsonl")
-
-    with open(jsonl_yol, "w", encoding="utf-8") as f:
-        for kayit in kayitlar:
-            f.write(json.dumps(kayit, ensure_ascii=False) + "\n")
-
-    # ------------------------------------------------------------
-    # Gozden gecirme CSV'si
-    # ------------------------------------------------------------
-
-    csv_yol = os.path.join(OUT_DIR, "dataset_review.csv")
-
-    with open(csv_yol, "w", encoding="utf-8-sig", newline="") as f:
-
-        writer = csv.DictWriter(
-            f,
-            fieldnames=[
-                "id", "keep", "soru", "altin_cevap", "tip", "zorluk",
-                "beklenen_belge", "beklenen_sayfa",
-                "beklenen_bolum", "ngram_ortusme",
-                "kaynak_metin", "beklenen_chunk_id",
-            ],
-        )
-
-        writer.writeheader()
-
-        for kayit in kayitlar:
-            writer.writerow({
-                k: kayit.get(k) for k in writer.fieldnames
-            })
-
-    # ------------------------------------------------------------
     # Meta - hangi kapsamda uretildi
     # ------------------------------------------------------------
 
@@ -636,11 +607,22 @@ def main():
         "min_chars": args.min_chars,
         "seed": args.seed,
         "atlanan": hatalar,
+        "uretim_zamani": int(time.time()),
     }
 
-    with open(os.path.join(OUT_DIR, "dataset_meta.json"), "w",
-              encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+    # ------------------------------------------------------------
+    # JSONL + gozden gecirme CSV'si + meta
+    # ------------------------------------------------------------
+    # Eskiden yedeksiz eziliyordu: elle gozden gecirilmis CSV (keep=0
+    # kararlari, altin cevap duzeltmeleri) geri donussuz kayboluyordu.
+    # Yepyeni set oldugu icin eski CSV'nin ek sutunlari tasinmaz.
+
+    zaman = bench_data.veri_seti_yaz(
+        kayitlar, OUT_DIR, yedek=True, meta=meta, ek_sutunlari_koru=False,
+    )
+
+    jsonl_yol = os.path.join(OUT_DIR, bench_data.JSONL_ADI)
+    csv_yol = os.path.join(OUT_DIR, bench_data.CSV_ADI)
 
     print()
     print("=" * 70)
@@ -652,6 +634,14 @@ def main():
     print("=" * 70)
     print(f"  {jsonl_yol}")
     print(f"  {csv_yol}")
+    print(f"  onceki set (varsa) yedeklendi: *.bak.{zaman}")
+
+    if os.path.exists(os.path.join(OUT_DIR, "results.jsonl")):
+        print()
+        print("  NOT: benchmark/results.jsonl onceki setten. bench_run")
+        print("  soru imzasi tutmayan satirlari zaten kullanmaz; yine de")
+        print("  temiz baslangic icin --resume OLMADAN calistir.")
+
     print()
     print("SIRADAKI ADIM - elle dogrulama:")
     print()

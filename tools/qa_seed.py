@@ -293,14 +293,16 @@ def belgelerden_uret(args):
     dekon = DekontaminasyonFiltresi()
 
     print(f"Dekontaminasyon: {len(dekon.kayitlar)} degerlendirme sorusuna "
-          f"> {dekon.esik} benzeyen ornek eklenmez.\n")
+          f"> {dekon.esik} benzeyen ornek eklenmez; sorularin altin "
+          f"pasajlarindan ({len(dekon.altin_parentlar)} parent) ornek "
+          f"uretilmez.\n")
 
     print(f"Hiz   : en fazla {args.rpm} GLM istegi/dk "
           f"(~{args.rpm / 2:.0f} ornek/dk)\n")
 
     eklenen = 0
     sayac = {"uretim": 0, "dogrulama": 0, "ekleme": 0, "tekrar_parent": 0,
-             "sizinti": 0}
+             "sizinti": 0, "altin_pasaj": 0, "zaten_var": 0}
     gorulen_parent = set()
 
     for index, chunk in enumerate(adaylar, start=1):
@@ -309,6 +311,17 @@ def belgelerden_uret(args):
             break
 
         parent_id = chunk.get("parent_id")
+
+        # Degerlendirme sorularinin cevabini tasiyan pasajdan ornek
+        # uretme: retrieval o pasaji kacirdiginda tr/sicl cevabi
+        # ornekten alabiliyordu (soru metni farkli oldugu icin
+        # benzerlik filtresi bunu yakalamaz).
+        if (
+            parent_id in dekon.altin_parentlar
+            or chunk.get("chunk_id") in dekon.altin_chunklar
+        ):
+            sayac["altin_pasaj"] += 1
+            continue
 
         # Ayni parent'tan tek ornek: cesitlilik
         if parent_id in gorulen_parent:
@@ -384,7 +397,14 @@ def belgelerden_uret(args):
             documents=[parent.get("document_name")],
             verdict="PASS",
             confidence=guven,
+            # Elle duzeltilmis / onayli ayni soruyu ezme
+            preserve_existing=True,
         )
+
+        if not ok and detay == "exists":
+            sayac["zaten_var"] += 1
+            print(f"  [{index}] - zaten var: {soru[:70]}")
+            continue
 
         if not ok:
             sayac["ekleme"] += 1
@@ -398,8 +418,8 @@ def belgelerden_uret(args):
 
     if eklenen < args.n:
         print("Hedefe ulasilamadi; --n'i ya da --seed'i degistirip "
-              "tekrar calistirabilirsin (ayni soru tekrar eklenmez, "
-              "uzerine yazilir).")
+              "tekrar calistirabilirsin (hafizada zaten olan soru "
+              "atlanir).")
 
 
 # ============================================================

@@ -109,7 +109,29 @@ rerank, parent_fetch, T1, GLM. `retrieval.py` içindeki
 | tam (T1 + GLM) | ~2 saat |
 
 T1 cevap başına 30-60 sn. Kaggle session'ının açık kalması gerekir.
-Kopmaya karşı `--resume` var — `results.jsonl`'de olanları atlar.
+
+Kopmaya karşı `--resume` var. Satırlar yalnızca id ile değil **soru
+imzasıyla** (soru metni + beklenen chunk) eşleşir; veri seti yeniden
+üretildiyse eski satırlar kullanılmaz. Resume şunları tekrar çalıştırır:
+retrieval/T1 hatası olan, yargıcı kotaya takılan ve yeni mod istenen
+sorular. Puanlaması başarısız olan (GLM kotası) ya da altın cevabı sonradan
+düzeltilen sorular **T1'e gitmeden** yeniden puanlanır. `--modes`
+verilmezse önceki koşunun modları kullanılır.
+
+GLM günlük kotası dolunca koşu durur (satır yazılır, T1 zamanı boşa
+harcanmaz); kota yenilenince `--resume`. Jüri modelini değiştirdiysen
+`--regrade` kayıtlı tüm cevapları yeniden puanlar (T1 yok).
+
+## Veri seti kuralları
+
+`tools/bench_data.py` tüm araçların (bench_run, bench_gold, qa_decontam,
+qa_seed, bench_report) ortak okuyucusu:
+
+- `dataset_review.csv` kararları JSONL'nin üzerine uygulanır:
+  `keep` (0/FALSE/hayır → ele, 1/TRUE/evet → tut, **boş hücre → JSONL'deki
+  karar**), `soru` ve `altin_cevap` (boş değilse CSV kazanır).
+- `bench_gold` ve `bench_generate` yazmadan önce `.bak.<zaman>` yedeği alır;
+  `bench_gold` CSV düzeltmelerini ve CSV'ye eklediğin ek sütunları korur.
 
 ## Çıktılar
 
@@ -181,8 +203,23 @@ python tools/bench_run.py --modes tts,sicl,rand,tr --limit 20   # önce küçük
 python tools/bench_run.py --modes tts,sicl,rand,tr              # tamamı
 ```
 
-Maliyet: soru başına 5 T1 çağrısı (~5 dk T4'te) + 5 GLM puanlaması + 1 GLM
-doğrulaması. 56 soru ≈ 4–5 saat; `--resume` ile kaldığı yerden devam eder.
+Maliyet: soru başına 5–6 T1 çağrısı (~5–6 dk T4'te) + en fazla 5 GLM
+puanlaması (aynı metin bir kez puanlanır) + 1 GLM doğrulaması. 56 soru
+≈ 5 saat; `--resume` ile kaldığı yerden devam eder.
+
+**Adil karşılaştırma (`--context esit`, varsayılan).** T1 sunucusu 4000
+token'dan uzun isteği reddettiği için ikinci tur ve S-ICL istekleri
+context'i kırpıyor: 9000 karakterden st 9000, tts ~7100, tr/rand ~4600
+karakter görüyordu ve "örnek mi yardım etti, context mi kısaldı"
+ayrılamıyordu. Artık context istenen modların en kötü durum bütçesinin en
+küçüğüne (~4600) kırpılır ve **st dahil her mod** onu görür; st bu
+context'le yeniden üretilir (soru başına +1 T1). `--context canli` canlı
+sisteme benzeyen eski davranıştır (canlıda da ikinci tur ~4600 karakter
+görür).
+
+**Aynı payda.** Bir modun T1 çağrısı başarısız olursa soru o modun
+paydasından düşmez; cevap = st (canlı sistem de ikinci tur hata verince
+ara cevabı gösterir) ve özet kaç soruda böyle olduğunu `yedek` olarak yazar.
 
 Çıktı (`summary.json` → `modlar`):
 
@@ -190,15 +227,28 @@ doğrulaması. 56 soru ≈ 4–5 saat; `--resume` ile kaldığı yerden devam ed
 - **karsilastirma**: `st→tr`, `tts→tr`, `rand→tr`… için yardım/zarar sayıları ve
   kesin McNemar p (makale Ek F).
 - **zorluk**: kolay/orta/zor kırılımı (makalede kazanç zor sorularda).
-- **esik_taramasi**: `tr` eşiksiz koşulur, ilk örneğin benzerliği kaydedilir;
-  0.40–0.80 eşikleri için doğruluk ve ikinci turun tetiklenme oranı
-  simüle edilir → `QA_MIN_SIMILARITY` seçimi.
+- **esik_taramasi**: `tr` eşiksiz koşulur, her adımda kullanılan örneklerin
+  benzerlikleri kaydedilir (`tr_benzerlikler`). Bir eşikte canlı sistem: ilk
+  adımda eşiği geçen örnek yoksa ikinci tur yok (= st); kullanılan
+  örneklerin hepsi eşiği geçiyorsa aynı cevap (= tr); arası (ör. 2. örnek
+  eşiğin altında) simüle edilemez ve **belirsiz** sayılır. Doğruluk yalnızca
+  simüle edilebilen sorular üzerinden → `QA_MIN_SIMILARITY` seçimi.
 
 **Okuma:** `tr`, `tts`'i ve `rand`'i geçmiyorsa kazanç örneklerden değil, ikinci
 bir "kontrol et" turundan ya da şanstan geliyordur. Bu durumda örnek hafızası
 yerine yalnızca `tts` benzeri bir ikinci tur yeterli olabilir.
 
-**Sızıntı koruması:** koşu sırasında `benchmark` kaynaklı örnekler otomatik
-dışlanır (`--allow-leak` ile kapatılır) ve her soru kendi kimliğiyle eşleşen
-örneği göremez. Parafrazlara karşı koruma `qa_decontam.py`'dir.
+**Sızıntı koruması:**
+
+- Koşu sırasında `benchmark` kaynaklı örnekler otomatik dışlanır ve her soru
+  kendi kimliğiyle eşleşen örneği göremez.
+- **Ön kontrol:** modlar başlamadan, aramanın görebildiği örnekler arasında
+  bir test sorusuna birebir aynı ya da > 0.90 benzeyen varsa koşu durur
+  (`qa_decontam.py --apply` ile temizle). `--allow-leak` ikisini de kapatır.
+- `qa_decontam.py` iki ölçünün büyüğüne bakar: soru↔soru (her zaman) ve
+  soru+cevap↔soru+altın cevap (QA modunda, altın varsa). Eskiden altın
+  cevabı olmayan test sorusu yalnızca soru, hafıza örneği soru+cevap olarak
+  kodlanıyordu; skorlar sistematik düşük çıkıp yakın ifadeler kaçıyordu.
+- `qa_seed.py` test sorularının altın pasajlarından (beklenen parent/chunk)
+  örnek üretmez.
 

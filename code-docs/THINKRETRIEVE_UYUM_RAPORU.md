@@ -242,3 +242,19 @@ sonra küçük uyarlamalar (P1), en son altyapı değişikliği (P2).
 **Testler:** 6 takımda 372 test geçti; yeni `tests.test_thinkretrieve` 47 test.
 `bench_run` sahte retrieval, T1 ve GLM ile uçtan uca koşturuldu: beş mod, özet
 ve eşik taraması üretildi. Gerçek servislerle koşulmadı.
+
+### 8.1 Kod incelemesi sonrası düzeltmeler (2026-09-26)
+
+`KOD_INCELEMESI_2026-09-26.md` bulgularından ölçümü bozanlar:
+
+| Bulgu | Düzeltme |
+|---|---|
+| 1. Otomatik kayıt onaylı/elle düzeltilmiş örneğin üzerine yazıyordu | `add_example(preserve_existing=True)`: canlı kayıt ve `qa_seed` var olan kayda dokunmaz; yalnızca bekleyen öneriyi günceller. Eklenme zamanı korunur. |
+| 2. Bayat sonuç satırları | Her satırda `veri_imza` (soru + beklenen chunk); resume, özet ve rapor yalnızca güncel sete ait son satırı kullanır. `bench_generate` yazmadan önce yedek alır. |
+| 3. Puanlanamayan satır "yapıldı" sayılıyordu | Resume onları T1'e gitmeden yeniden puanlar; GLM günlük kotası dolunca koşu durur; `--regrade`. |
+| 4. CSV'deki altın cevap düzeltmeleri yok sayılıp siliniyordu | Ortak okuyucu `tools/bench_data.py`; `bench_gold` düzeltmeleri ve ek sütunları korur. |
+| 8. Modlar farklı context görüyordu, başarısız mod paydadan düşüyordu, eşik taraması yanlıştı | `--context esit` (varsayılan): tüm modlar aynı context; başarısız mod = st (`yedek`); tarama tüm kullanılan örneklere bakar, simüle edilemeyenler "belirsiz". |
+| 9. Sızıntı kontrolü farklı soru kümesi ve farklı metin türleriyle çalışıyordu | Aynı okuyucu; soru↔soru + soru+cevap↔soru+altın; `bench_run` ön kontrolü; `qa_seed` altın pasajları atlar; kNN dışlamaları kNN'in içinde. |
+
+**Testler:** 6 takımda 427 test geçti (`test_qa_memory` 124, `test_thinkretrieve`
+88). `bench_run.main()` sahte servislerle 8 senaryoda uçtan uca koşturuldu.

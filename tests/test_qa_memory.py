@@ -150,7 +150,10 @@ class FakeClient:
     # --- kucuk bir OpenSearch sorgu yorumlayicisi (testler icin) ---
 
     def _match(self, doc, q):
-        if not q or "match_all" in q or "knn" in q:
+        if "knn" in (q or {}):
+            f = q["knn"]["embedding"].get("filter")
+            return self._match(doc, f) if f else True
+        if not q or "match_all" in q:
             return True
         if "function_score" in q:
             return self._match(doc, q["function_score"].get("query"))
@@ -694,6 +697,65 @@ mid = qa_memory.create_example("Istinaf yoluna nasil basvurulur?",
                                "Istinaf basvurusu karari veren mahkemeye dilekceyle yapilir.")
 check("manuel ekleme (admin) dogrudan onayli",
       fake.store[qa_memory.QA_INDEX][mid]["status"] == "approved")
+
+# Bulgu 1 (2026-09-26): canli otomatik kayit elle duzeltilmis /
+# onayli ornegin uzerine yaziyordu ve onayli durumu miras aliyordu.
+PASS_V = {"verifier_status": "ok", "verdict": "PASS", "confidence": 0.9}
+kayit = fake.store[qa_memory.QA_INDEX][mid]
+kayit["created_at"] = 1000
+eski_cevap = kayit["answer"]
+check("otomatik kayit manuel ornege dokunmaz",
+      M.remember_answer("Istinaf yoluna nasil basvurulur?",
+                        "CANLI incelenmemis cevap: istinaf sozlu yapilir, sure yoktur.",
+                        PASS_V, []) is False)
+kayit = fake.store[qa_memory.QA_INDEX][mid]
+check("manuel ornegin cevabi/kaynagi/zamani korundu",
+      kayit["answer"] == eski_cevap and kayit["source"] == "manual"
+      and kayit["created_at"] == 1000 and kayit["status"] == "approved", kayit)
+
+ok, eid = qa_memory.add_example(
+    "Harc nasil yatirilir acaba?",
+    "Harc mahkeme veznesine ya da banka araciligiyla yatirilir.",
+    source="generated")
+fake.store[qa_memory.QA_INDEX][eid].pop("status")      # eski kayit: alan yok
+M.remember_answer("Harc nasil yatirilir acaba?",
+                  "Canli cevap: harc her zaman elden odenir, baska yol yoktur.",
+                  PASS_V, [])
+kayit = fake.store[qa_memory.QA_INDEX][eid]
+check("durumsuz eski kayit pending'e dusmez, cevabi degismez",
+      kayit.get("status") is None and kayit["source"] == "generated"
+      and kayit["answer"].startswith("Harc mahkeme"), kayit)
+
+check("yeni soru otomatik kayitla pending eklenir",
+      M.remember_answer("Bilirkisi raporuna itiraz suresi nedir?",
+                        "Bilirkisi raporuna teblig tarihinden itibaren iki hafta icinde itiraz edilir.",
+                        PASS_V, []) is True)
+bid = qa_memory.qa_id_for("Bilirkisi raporuna itiraz suresi nedir?")
+fake.store[qa_memory.QA_INDEX][bid]["created_at"] = 2000
+check("bekleyen oneri daha yeni canli cevapla guncellenir",
+      M.remember_answer("Bilirkisi raporuna itiraz suresi nedir?",
+                        "Guncel: rapora iki haftalik sure icinde itiraz edilebilir, belgeye gore.",
+                        PASS_V, []) is True)
+kayit = fake.store[qa_memory.QA_INDEX][bid]
+check("guncellenen oneri hala pending, eklenme zamani korunur",
+      kayit["status"] == "pending" and kayit["answer"].startswith("Guncel")
+      and kayit["created_at"] == 2000 and kayit.get("updated_at"), kayit)
+
+_eski_get = fake.get
+
+
+def zaman_asimi_get(index, id, _source_includes=None):
+    raise TimeoutError("read timed out")
+
+
+fake.get = zaman_asimi_get
+check("okuma hatasinda koruma 'yok' sanmaz, yazmaz",
+      qa_memory.add_example("Istinaf yoluna nasil basvurulur?",
+                            "Zaman asimi sirasinda gelen canli cevap metni burada.",
+                            source="verified", confidence=0.9,
+                            preserve_existing=True) == (False, "lookup_failed")
+      and fake.store[qa_memory.QA_INDEX][mid]["source"] == "manual")
+fake.get = _eski_get
 ev = olaylar("Temyiz kararina itiraz nasil olur?")
 qa_ev = [e for e in ev if e["type"] == "qa"]
 check("sohbette otomatik ekleme 'onay bekliyor' bildiriyor",
@@ -753,6 +815,73 @@ qa_ev = [e for e in ev if e["type"] == "qa"]
 check("qa.steps = 2", qa_ev and qa_ev[0]["qa"]["steps"] == 2)
 M.chat_with_t1 = fake_t1
 
+
+# ============================================================
+title("10. kNN filtresi ve mod butceleri (2026-09-26)")
+# ============================================================
+
+govdeler = []
+_eski_search = fake.search
+
+
+def kaydeden_search(index, body):
+    govdeler.append(body)
+    return _eski_search(index, body)
+
+
+fake.search = kaydeden_search
+qa_memory.find_similar("Kira artisi ne kadar?", exclude_ids=["qa_x"])
+knn = govdeler[-1]["query"].get("knn", {}).get("embedding", {})
+check("dislamalar kNN'in ICINDE (onay bekleyenler havuzu doldurmaz)",
+      "filter" in knn and {"term": {"status": "pending"}} in knn["filter"]["bool"]["must_not"]
+      and {"terms": {"qa_id": ["qa_x"]}} in knn["filter"]["bool"]["must_not"], govdeler[-1])
+
+
+class Istek400(Exception):
+    status_code = 400
+
+
+def filtresiz_search(index, body):
+    govdeler.append(body)
+    if "filter" in (body["query"].get("knn", {}).get("embedding", {})):
+        raise Istek400("x_content_parse_exception: [knn] unknown field [filter]")
+    return _eski_search(index, body)
+
+
+fake.search = filtresiz_search
+qa_memory._knn_filter_ok = True
+sonuc = qa_memory.find_similar("Kira sozlesmesi nasil feshedilir?", min_similarity=-1)
+check("eski OpenSearch: sonradan filtreye dusulur, arama calisir",
+      sonuc and qa_memory._knn_filter_ok is False
+      and "bool" in govdeler[-1]["query"], govdeler[-1]["query"].keys())
+qa_memory._knn_filter_ok = True
+
+
+def kopuk_search(index, body):
+    raise ConnectionError("opensearch down")
+
+
+fake.search = kopuk_search
+check("gecici baglanti hatasi kNN filtresini KAPATMAZ",
+      qa_memory.find_similar("Kira nedir acaba?") == [] and qa_memory._knn_filter_ok is True)
+fake.search = _eski_search
+
+sp = "S" * 427
+uzun_ctx = "x " * 6000
+b_tr = qa_memory.refine_context_budget("Kira nasil artar?", sp)
+b_tts = qa_memory.refine_context_budget("Kira nasil artar?", sp, n_examples=0)
+check("butce: ornekli ikinci tur ornekisizden kucuk", b_tr < b_tts, (b_tr, b_tts))
+ctx = qa_memory._clip(uzun_ctx, b_tr - len(" [...]"))
+en_kotu = [{"question": "q" * 400, "answer": "a " * 600}] * 2
+m, u = qa_memory.build_refine_messages("Kira nasil artar?", ctx, "d " * 2000, en_kotu, system_prompt=sp)
+check("en kotu durumda bile ortak context ikinci kez kirpilmaz",
+      ctx in m[-1]["content"] and len(u) == 2, len(ctx))
+check("ve toplam sinir asilmaz",
+      sum(len(x["content"]) for x in m) <= qa_memory.REFINE_MAX_PROMPT_CHARS)
+b_sicl = qa_memory.sicl_context_budget("Kira nasil artar?", sp, M.build_user_prompt, 3)
+ctx2 = qa_memory._clip(uzun_ctx, b_sicl - len(" [...]"))
+m, u = qa_memory.build_sicl_messages("Kira nasil artar?", ctx2, en_kotu + en_kotu[:1], sp, M.build_user_prompt)
+check("S-ICL butcesi de tutarli", ctx2 in m[-1]["content"] and len(u) == 3)
 
 print()
 print("=" * 70)

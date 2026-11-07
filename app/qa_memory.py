@@ -356,13 +356,21 @@ def add_example(
     confidence=None,
     refresh=False,
     status=None,
+    preserve_existing=False,
 ):
     """Hafizaya bir soru-cevap ekler (ya da ayni soruyu gunceller).
 
     status verilmezse: verified -> QA_AUTO_APPROVE'a gore pending ya
     da approved; diger kaynaklar approved.
 
-    Doner: (ok: bool, qa_id | hata)
+    preserve_existing=True (canli sohbetin otomatik kaydi): ayni soru
+    zaten varsa ve kayit ONAY BEKLEYEN bir oneri degilse DOKUNULMAZ.
+    Eskiden canli cevap elle duzeltilmis/onayli ornegin uzerine
+    yaziliyor, onayli durumu da miras aliyordu: incelenmemis cevap
+    admin onayi olmadan kullanima giriyordu. Durum alani olmayan
+    eski kayitlar (onayli sayilir) da korunur.
+
+    Doner: (ok: bool, qa_id | hata)   hata "exists" = korundu
     """
 
     question = (question or "").strip()
@@ -377,10 +385,32 @@ def add_example(
 
         qa_id = qa_id_for(question)
 
-        # Ayni soru yeniden eklenirse kullanim sayaci sifirlanmasin
-        onceki = _get_source(
-            qa_id, ["use_count", "last_used_at", "status"]
-        ) or {}
+        # Ayni soru yeniden eklenirse kullanim sayaci ve eklenme
+        # zamani sifirlanmasin
+        alanlar = ["use_count", "last_used_at", "status", "created_at"]
+
+        if preserve_existing:
+            # Koruma "bulunamadi"yi "okunamadi"dan ayirmali: zaman asimi
+            # gibi bir hatada kayit yok sanilip ustune yazilirdi.
+            try:
+                onceki = _get_source_strict(qa_id, alanlar) or {}
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[QA] %s okunamadi, otomatik kayit "
+                               "atlandi: %r", qa_id, exc)
+                return False, "lookup_failed"
+        else:
+            onceki = _get_source(qa_id, alanlar) or {}
+
+        if (
+            preserve_existing
+            and onceki
+            and onceki.get("status") != STATUS_PENDING
+        ):
+            logger.info(
+                "[QA] %s zaten var (%s), otomatik kayit dokunmadi",
+                qa_id, onceki.get("status") or "approved",
+            )
+            return False, "exists"
 
         if status is None:
             if source == SOURCE_VERIFIED and not QA_AUTO_APPROVE:
@@ -402,13 +432,16 @@ def add_example(
             "documents": [d for d in (documents or []) if d],
             "verdict": verdict,
             "confidence": confidence,
-            "created_at": int(time.time()),
+            "created_at": onceki.get("created_at") or int(time.time()),
             "use_count": onceki.get("use_count") or 0,
             "last_used_at": onceki.get("last_used_at"),
             "status": status,
             "embed_mode": QA_QUERY_MODE,
             "embedding": _embed(corpus_text(question, answer)).tolist(),
         }
+
+        if onceki:
+            body["updated_at"] = int(time.time())
 
         _client().index(
             index=QA_INDEX,
@@ -424,6 +457,29 @@ def add_example(
         logger.error("[QA] ekleme basarisiz: %r", exc)
 
         return False, repr(exc)[:200]
+
+
+def _bulunamadi_mi(exc):
+    """OpenSearch NotFoundError (404) mu (test sahteleri dahil)."""
+
+    return (
+        getattr(exc, "status_code", None) == 404
+        or type(exc).__name__ in ("NotFoundError", "NotFound")
+    )
+
+
+def _get_source_strict(qa_id, includes=None):
+    """Kayit yoksa None; baska her hata YUKARI firlatilir."""
+
+    try:
+        kwargs = {"index": QA_INDEX, "id": qa_id}
+        if includes:
+            kwargs["_source_includes"] = includes
+        return _client().get(**kwargs).get("_source")
+    except Exception as exc:  # noqa: BLE001
+        if _bulunamadi_mi(exc):
+            return None
+        raise
 
 
 def _get_source(qa_id, includes=None):
@@ -473,6 +529,71 @@ def _search_filters():
     return must_not
 
 
+_knn_filter_ok = True
+
+
+def _knn_search(client, vector, aday, exclude_ids=()):
+    """Dislamalar kNN'in ICINDE uygulanir (lucene verimli filtreleme).
+
+    Eskiden must_not kNN'in DISINDAydi: once en yakin `aday` kayit
+    getiriliyor, onay bekleyenler / dislanan kaynaklar ANCAK SONRA
+    atiliyordu. Bu kayitlar (canli sorulara ve benchmark sorularina)
+    en yakin komsular oldugu icin havuzu doldurup onayli ornekleri
+    disarida birakiyordu. kNN filtresini desteklemeyen eski bir
+    OpenSearch'te bir kez eski bicime dusulur.
+    """
+
+    global _knn_filter_ok
+
+    must_not = _search_filters()
+
+    if exclude_ids:
+        must_not = must_not + [{"terms": {"qa_id": sorted(exclude_ids)}}]
+
+    kaynak = ["qa_id", "question", "answer", "source", "documents"]
+
+    if _knn_filter_ok:
+        try:
+            return client.search(
+                index=QA_INDEX,
+                body={
+                    "size": aday,
+                    "_source": kaynak,
+                    "query": {"knn": {"embedding": {
+                        "vector": vector,
+                        "k": aday,
+                        "filter": {"bool": {"must_not": must_not}},
+                    }}},
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Yalnizca "filter alani bilinmiyor" (HTTP 400) kalici
+            # geri dusus sebebi; baglanti hatasi gibi gecici bir
+            # hata bunu surec boyunca kapatmamali.
+            if not (
+                getattr(exc, "status_code", None) == 400
+                and "filter" in str(exc).lower()
+            ):
+                raise
+            _knn_filter_ok = False
+            logger.warning(
+                "[QA] kNN filtresi desteklenmiyor, sonradan filtreye "
+                "donuluyor: %r", exc,
+            )
+
+    return client.search(
+        index=QA_INDEX,
+        body={
+            "size": aday,
+            "_source": kaynak,
+            "query": {"bool": {
+                "must": [{"knn": {"embedding": {"vector": vector, "k": aday}}}],
+                "must_not": must_not,
+            }},
+        },
+    )
+
+
 def find_similar(
     question,
     k=None,
@@ -510,26 +631,7 @@ def find_similar(
 
         aday = k * 3 + len(exclude_ids)
 
-        query = {
-            "bool": {
-                "must": [
-                    {"knn": {"embedding": {"vector": vector, "k": aday}}}
-                ],
-                "must_not": _search_filters(),
-            }
-        }
-
-        response = client.search(
-            index=QA_INDEX,
-            body={
-                "size": aday,
-                "_source": [
-                    "qa_id", "question", "answer",
-                    "source", "documents",
-                ],
-                "query": query,
-            },
-        )
+        response = _knn_search(client, vector, aday, exclude_ids)
 
     except Exception as exc:  # noqa: BLE001
 
@@ -1067,6 +1169,18 @@ def format_examples(examples):
     return "\n\n".join(parts)
 
 
+def _butce(render, system_prompt, examples):
+    """Context disindaki her sey yerlestikten sonra context'e kalan."""
+
+    sabit = (
+        len(render("", examples))
+        + len(system_prompt or "")
+        + len(" [...]")
+    )
+
+    return REFINE_MAX_PROMPT_CHARS - sabit
+
+
 def _fit_prompt(render, context, system_prompt, examples):
     """Ornek sayisini, gerekirse azaltarak context'e yer acar;
     toplam REFINE_MAX_PROMPT_CHARS'i asmaz."""
@@ -1075,13 +1189,7 @@ def _fit_prompt(render, context, system_prompt, examples):
 
     while True:
 
-        sabit = (
-            len(render("", examples))
-            + len(system_prompt or "")
-            + len(" [...]")
-        )
-
-        butce = REFINE_MAX_PROMPT_CHARS - sabit
+        butce = _butce(render, system_prompt, examples)
 
         if butce >= REFINE_MIN_CONTEXT_CHARS or len(examples) <= 1:
             break
@@ -1091,6 +1199,65 @@ def _fit_prompt(render, context, system_prompt, examples):
     butce = max(REFINE_MIN_CONTEXT_CHARS, butce)
 
     return render(_clip(context, butce), examples), examples
+
+
+def _refine_render(query, draft):
+
+    def render(context_text, example_list):
+
+        if not example_list:
+            return RECHECK_TEMPLATE.format(
+                context=context_text, query=query, draft=draft,
+            )
+
+        return REFINE_TEMPLATE.format(
+            context=context_text,
+            query=query,
+            draft=draft,
+            examples=format_examples(example_list),
+        )
+
+    return render
+
+
+def _en_uzun(limit):
+    """_clip(.., limit) sonrasi olabilecek en uzun metin (limit + " [...]")."""
+
+    return _clip("x" * (limit + 1), limit)
+
+
+def _en_kotu_ornekler(n):
+    """Kirpma sinirindaki n ornek (butce hesabi icin)."""
+
+    return [{
+        "question": _en_uzun(QA_EXAMPLE_Q_CHARS),
+        "answer": _en_uzun(QA_EXAMPLE_A_CHARS),
+    }] * max(0, n)
+
+
+def refine_context_budget(query, system_prompt=None, n_examples=None,
+                          draft=None):
+    """Ikinci tur isteginin (tts/rand/tr) context'e birakacagi karakter.
+
+    En kotu durum: draft verilmezse REFINE_MAX_DRAFT_CHARS uzunlugunda,
+    ornekler kirpma sinirinda. Olcumde (tools/bench_run.py) butun modlara
+    AYNI context'i vermek icin kullanilir: eskiden tr ~4.600, tts ~7.100,
+    st 9.000 karakter goruyordu ve "ornek mi yardim etti, daha kisa
+    context mi zarar verdi" ayrilamiyordu.
+    """
+
+    n = QA_MAX_EXAMPLES if n_examples is None else n_examples
+
+    taslak = (
+        _clip(draft, REFINE_MAX_DRAFT_CHARS) if draft is not None
+        else _en_uzun(REFINE_MAX_DRAFT_CHARS)
+    )
+
+    return max(
+        REFINE_MIN_CONTEXT_CHARS,
+        _butce(_refine_render(query, taslak), system_prompt,
+               _en_kotu_ornekler(n)),
+    )
 
 
 def build_refine_messages(
@@ -1115,19 +1282,7 @@ def build_refine_messages(
 
     draft = _clip(draft_answer, REFINE_MAX_DRAFT_CHARS)
 
-    def render(context_text, example_list):
-
-        if not example_list:
-            return RECHECK_TEMPLATE.format(
-                context=context_text, query=query, draft=draft,
-            )
-
-        return REFINE_TEMPLATE.format(
-            context=context_text,
-            query=query,
-            draft=draft,
-            examples=format_examples(example_list),
-        )
+    render = _refine_render(query, draft)
 
     prompt, examples = _fit_prompt(render, context, system_prompt, examples)
 
@@ -1192,12 +1347,7 @@ yöntem rehberidir; olguları yalnızca belgelerden al.
 """
 
 
-def build_sicl_messages(query, context, examples, system_prompt, user_prompt_fn):
-    """Statik girdi-duzeyi ICL: ornekler ilk istege eklenir.
-
-    user_prompt_fn(context, query) -> main.build_user_prompt.
-    Doner: (messages, kullanilan_ornekler)
-    """
+def _sicl_render(query, user_prompt_fn):
 
     def render(context_text, example_list):
         blok = (
@@ -1205,6 +1355,28 @@ def build_sicl_messages(query, context, examples, system_prompt, user_prompt_fn)
             if example_list else ""
         )
         return blok + user_prompt_fn(context_text, query)
+
+    return render
+
+
+def sicl_context_budget(query, system_prompt, user_prompt_fn, n_examples=3):
+    """S-ICL isteginin context'e birakacagi karakter (en kotu durum)."""
+
+    return max(
+        REFINE_MIN_CONTEXT_CHARS,
+        _butce(_sicl_render(query, user_prompt_fn), system_prompt,
+               _en_kotu_ornekler(n_examples)),
+    )
+
+
+def build_sicl_messages(query, context, examples, system_prompt, user_prompt_fn):
+    """Statik girdi-duzeyi ICL: ornekler ilk istege eklenir.
+
+    user_prompt_fn(context, query) -> main.build_user_prompt.
+    Doner: (messages, kullanilan_ornekler)
+    """
+
+    render = _sicl_render(query, user_prompt_fn)
 
     examples = list(examples or [])
 

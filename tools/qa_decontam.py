@@ -14,13 +14,21 @@ en yakin korpus komsusunun benzerligi raporlaniyor (Tablo 4).
                                                     #   tum ornekleri sil
     python tools/qa_decontam.py --threshold 0.85
 
-Degerlendirme tarafi: benchmark/dataset.jsonl (keep=1). QA modunda
-test sorusu soru + altin_cevap ile kodlanir (makaledeki gibi);
-altin cevap yoksa yalnizca soru.
+Degerlendirme tarafi: benchmark/dataset.jsonl + dataset_review.csv
+(tools/bench_data.py; keep=1, CSV duzeltmeleri dahil).
+
+Benzerlik iki olcunun BUYUGU (iki taraf hep ayni bicimde kodlanir):
+    1. soru <-> soru                      (her zaman)
+    2. soru+cevap <-> soru+altin_cevap    (QA modunda, altin cevap varsa)
+
+Eskiden test sorusu altin cevap yoksa yalnizca soru olarak, hafiza
+ornegi ise soru+cevap olarak kodlaniyordu. Farkli metin turleri
+karsilastirildigi icin kosinus sistematik dusuk cikiyor, yakin ifade
+sizintilari 0.90 esiginin altinda kaliyordu (mevcut setin 58 sorusunun
+hicbirinde altin cevap yoktu).
 """
 
 import argparse
-import json
 import os
 import sys
 
@@ -36,35 +44,26 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+
 
 from app import qa_memory                  # noqa: E402
+
+import bench_data                          # noqa: E402
 
 
 ESIK = float(os.getenv("QA_DECONTAM_THRESHOLD", "0.90"))
 
 
 def degerlendirme_sorulari(yol=None):
-    """keep=1 sorular (review CSV'sindeki kararlar dahil)."""
+    """keep=1 sorular (review CSV'sindeki kararlar ve duzeltmeler dahil)."""
 
-    yol = yol or os.path.join(BASE, "benchmark", "dataset.jsonl")
+    dizin = os.path.dirname(yol) if yol else None
 
-    if not os.path.exists(yol):
-        return []
-
-    kayitlar = [json.loads(s) for s in open(yol, encoding="utf-8") if s.strip()]
-
-    csv_yol = os.path.join(os.path.dirname(yol), "dataset_review.csv")
-
-    if os.path.exists(csv_yol):
-        import csv
-        with open(csv_yol, encoding="utf-8-sig", newline="") as f:
-            keep = {
-                r["id"]: str(r.get("keep", "1")).strip() not in ("0", "", "false", "False")
-                for r in csv.DictReader(f)
-            }
-        kayitlar = [k for k in kayitlar if keep.get(k["id"], True)]
-    else:
-        kayitlar = [k for k in kayitlar if k.get("keep", 1)]
+    kayitlar, _ = bench_data.veri_seti_oku(dizin)
 
     return kayitlar
 
@@ -73,23 +72,95 @@ def degerlendirme_metni(kayit):
     return qa_memory.corpus_text(kayit["soru"], kayit.get("altin_cevap"))
 
 
+def _vektorler(metinler):
+    """Satir satir normalize edilmis (n x d) matris; bos girdide None."""
+
+    metinler = list(metinler)
+
+    if not metinler:
+        return None
+
+    v = np.asarray(qa_memory._embed(metinler), dtype="float32")
+
+    if v.ndim == 1:
+        v = v[None, :]
+
+    norm = np.linalg.norm(v, axis=1, keepdims=True)
+    norm[norm == 0] = 1.0
+
+    return v / norm
+
+
 class DekontaminasyonFiltresi:
-    """Yeni bir ornegin degerlendirme setine fazla benzeyip
-    benzemedigini soyler (tools/qa_seed.py kullanir)."""
+    """Hafiza ornekleri ile degerlendirme sorulari arasindaki
+    benzerligi olcer (tools/qa_seed.py, tools/bench_run.py kullanir)."""
 
     def __init__(self, kayitlar=None, esik=ESIK):
 
         self.esik = esik
-        self.kayitlar = kayitlar if kayitlar is not None else degerlendirme_sorulari()
-        self.idler = {qa_memory.qa_id_for(k["soru"]) for k in self.kayitlar}
+        self.kayitlar = (
+            kayitlar if kayitlar is not None else degerlendirme_sorulari()
+        )
 
-        if self.kayitlar:
-            self.matris = np.stack([
-                np.asarray(qa_memory._embed(degerlendirme_metni(k)), dtype="float32")
-                for k in self.kayitlar
-            ])
-        else:
-            self.matris = None
+        self.idler = {
+            qa_memory.qa_id_for(k["soru"]): i
+            for i, k in enumerate(self.kayitlar)
+        }
+
+        # qa_seed bu pasajlardan ornek URETMEZ: retrieval altin pasaji
+        # kacirdiginda cevap ornekten "odunc" alinabiliyordu.
+        self.altin_parentlar = {
+            k["beklenen_parent_id"] for k in self.kayitlar
+            if k.get("beklenen_parent_id")
+        }
+        self.altin_chunklar = {
+            k["beklenen_chunk_id"] for k in self.kayitlar
+            if k.get("beklenen_chunk_id")
+        }
+
+        self.Q = _vektorler(k["soru"] for k in self.kayitlar)
+
+        self.qa_modu = qa_memory.QA_QUERY_MODE == "qa"
+
+        self.altinli = np.array([
+            i for i, k in enumerate(self.kayitlar)
+            if self.qa_modu and k.get("altin_cevap")
+        ], dtype=int)
+
+        self.QA = _vektorler(
+            degerlendirme_metni(self.kayitlar[i]) for i in self.altinli
+        )
+
+    @property
+    def matris(self):
+        """Geriye uyum: eski kod bunun None olup olmadigina bakiyordu."""
+        return self.Q
+
+    def skorlar(self, sorular, cevaplar):
+        """Doner: (aday x test) benzerlik matrisi. Tam eslesme = 1.0."""
+
+        sorular = list(sorular)
+        cevaplar = list(cevaplar)
+
+        if self.Q is None or not sorular:
+            return np.zeros((len(sorular), len(self.kayitlar)), dtype="float32")
+
+        S = _vektorler(sorular) @ self.Q.T
+
+        if self.QA is not None:
+            aday_qa = _vektorler(
+                qa_memory.corpus_text(q, a) for q, a in zip(sorular, cevaplar)
+            )
+            S[:, self.altinli] = np.maximum(
+                S[:, self.altinli], aday_qa @ self.QA.T
+            )
+
+        for i, soru in enumerate(sorular):
+            j = self.idler.get(qa_memory.qa_id_for(soru))
+            if j is not None:
+                S[i, j] = 1.0
+
+        return S
 
     def kontrol(self, soru, cevap):
         """Doner: (temiz_mi, en_yuksek_benzerlik, en_yakin_soru_id)"""
@@ -97,52 +168,99 @@ class DekontaminasyonFiltresi:
         if qa_memory.qa_id_for(soru) in self.idler:
             return False, 1.0, "tam-eslesme"
 
-        if self.matris is None:
+        if self.Q is None:
             return True, None, None
 
-        v = np.asarray(
-            qa_memory._embed(qa_memory.corpus_text(soru, cevap)),
-            dtype="float32",
-        )
-
-        skorlar = self.matris @ v
-        i = int(np.argmax(skorlar))
-        en = float(skorlar[i])
+        satir = self.skorlar([soru], [cevap])[0]
+        i = int(np.argmax(satir))
+        en = float(satir[i])
 
         return en <= self.esik, round(en, 4), self.kayitlar[i]["id"]
 
 
-def en_yakin_komsular(kayit, k=10):
-    """Degerlendirme sorusunun hafizadaki en yakin ornekleri
-    (onay bekleyenler ve dislanan kaynaklar DAHIL)."""
+def hafiza_kayitlari(sadece_aranabilir=False, sayfa=500):
+    """Hafizadaki kayitlar (qa_id, question, answer, source, status).
 
-    vektor = qa_memory._embed(degerlendirme_metni(kayit)).tolist()
+    sadece_aranabilir=True: canli aramanin gorebildikleri (onay
+    bekleyenler ve QA_EXCLUDE_SOURCES haric). search_after ile
+    sayfalanir; eskiden soru basina en fazla 10 kNN komsusuna ve
+    size=10000'e bakiliyordu.
+    """
 
-    response = qa_memory._client().search(
-        index=qa_memory.QA_INDEX,
-        body={
-            "size": k,
-            "_source": ["qa_id", "question", "source"],
-            "query": {"knn": {"embedding": {"vector": vektor, "k": k}}},
-        },
+    client = qa_memory._client()
+
+    if not client.indices.exists(index=qa_memory.QA_INDEX):
+        return []
+
+    sorgu = (
+        {"bool": {"must_not": qa_memory._search_filters()}}
+        if sadece_aranabilir else {"match_all": {}}
     )
 
-    return [
-        {**hit["_source"],
-         "similarity": round(qa_memory.score_to_cosine(hit["_score"]), 4)}
-        for hit in response["hits"]["hits"]
+    kayitlar = []
+    sonraki = None
+
+    while True:
+
+        body = {
+            "size": sayfa,
+            "_source": ["qa_id", "question", "answer", "source", "status"],
+            "query": sorgu,
+            "sort": [{"qa_id": "asc"}],
+        }
+
+        if sonraki:
+            body["search_after"] = sonraki
+
+        hits = client.search(index=qa_memory.QA_INDEX, body=body)["hits"]["hits"]
+
+        if not hits:
+            break
+
+        kayitlar.extend(h["_source"] for h in hits)
+
+        sonraki = hits[-1].get("sort") or [hits[-1]["_source"]["qa_id"]]
+
+        if len(hits) < sayfa:
+            break
+
+    return kayitlar
+
+
+def sizinti_tara(kayitlar, hafiza, esik=ESIK):
+    """Doner: (S, filtre). S: (hafiza x test) benzerlik matrisi."""
+
+    filtre = DekontaminasyonFiltresi(kayitlar, esik=esik)
+
+    S = filtre.skorlar(
+        [h.get("question") or "" for h in hafiza],
+        [h.get("answer") or "" for h in hafiza],
+    )
+
+    return S, filtre
+
+
+def sizinti_on_kontrol(kayitlar, esik=ESIK):
+    """bench_run icin: canli aramanin gorebildigi ornekler arasinda
+    bir test sorusuna esigi asan ya da birebir ayni olan var mi.
+
+    Doner: [(test_id, qa_id, benzerlik, kaynak), ...] (buyukten kucuge)
+    """
+
+    hafiza = hafiza_kayitlari(sadece_aranabilir=True)
+
+    if not hafiza or not kayitlar:
+        return []
+
+    S, filtre = sizinti_tara(kayitlar, hafiza, esik)
+
+    bulunan = [
+        (filtre.kayitlar[j]["id"], hafiza[i].get("qa_id"),
+         round(float(S[i, j]), 4), hafiza[i].get("source"))
+        for i, j in zip(*np.nonzero(S > esik))
     ]
 
-
-def kaynaga_gore_idler(kaynak):
-
-    response = qa_memory._client().search(
-        index=qa_memory.QA_INDEX,
-        body={"size": 10000, "_source": ["qa_id"],
-              "query": {"term": {"source": kaynak}}},
-    )
-
-    return [h["_source"]["qa_id"] for h in response["hits"]["hits"]]
+    return sorted(bulunan, key=lambda x: -x[2])
 
 
 def main():
@@ -165,66 +283,70 @@ def main():
     if not kayitlar:
         raise SystemExit("benchmark/dataset.jsonl yok ya da bos.")
 
+    # Denetim TUM kayitlara bakar (onay bekleyenler ve dislanan
+    # kaynaklar dahil): sonradan onaylanan ya da dislamasi kaldirilan
+    # ornek de sizar.
+    hafiza = hafiza_kayitlari()
+
     print(f"Degerlendirme sorusu: {len(kayitlar)}  "
           f"(altin cevapli: {sum(1 for k in kayitlar if k.get('altin_cevap'))})")
+    print(f"Hafiza ornegi: {len(hafiza)}")
     print(f"Mod: {qa_memory.QA_QUERY_MODE}   esik: {args.threshold}")
     print()
 
-    en_yakinlar = []
     silinecek = {}
+    en_yakinlar = np.array([])
 
-    for kayit in kayitlar:
+    if hafiza:
 
-        komsular = en_yakin_komsular(kayit)
+        S, _ = sizinti_tara(kayitlar, hafiza, args.threshold)
 
-        tam = qa_memory.qa_id_for(kayit["soru"])
+        for i, h in enumerate(hafiza):
+            j = int(np.argmax(S[i]))
+            if S[i, j] > args.threshold:
+                silinecek[h["qa_id"]] = (
+                    h, kayitlar[j]["id"], round(float(S[i, j]), 4)
+                )
 
-        for komsu in komsular:
-            if komsu["qa_id"] == tam or komsu["similarity"] > args.threshold:
-                silinecek.setdefault(komsu["qa_id"], (komsu, kayit["id"]))
+        if args.drop_source:
+            for h in hafiza:
+                if h.get("source") == args.drop_source:
+                    silinecek.setdefault(
+                        h["qa_id"], (h, f"source={args.drop_source}", None)
+                    )
 
-        # Denetim: silinmeyecek en yakin komsu (makale Tablo 4 "retained")
-        kalan = [
-            c for c in komsular
-            if c["qa_id"] != tam and c["similarity"] <= args.threshold
-        ]
+        # Denetim: silinmeyecek en yakin ornek (makale Tablo 4 "retained")
+        kalan = np.array(
+            [h["qa_id"] not in silinecek for h in hafiza], dtype=bool
+        )
 
-        en_yakinlar.append(kalan[0]["similarity"] if kalan else None)
-
-    if args.drop_source:
-        for qa_id in kaynaga_gore_idler(args.drop_source):
-            silinecek.setdefault(
-                qa_id, ({"qa_id": qa_id, "question": "(kaynak)",
-                         "source": args.drop_source, "similarity": None},
-                        f"source={args.drop_source}")
-            )
+        if kalan.any():
+            en_yakinlar = S[kalan].max(axis=0)
 
     # ----------------------------------------------------------
     # Denetim tablosu
     # ----------------------------------------------------------
 
-    degerler = np.array([x for x in en_yakinlar if x is not None])
-
     print("DENETIM - her test sorusunun kalan en yakin ornegi (kosinus)")
     print("-" * 52)
 
-    if len(degerler):
-        print(f"  ortalama   {degerler.mean():.3f}")
-        print(f"  p90        {np.percentile(degerler, 90):.3f}")
-        print(f"  p99        {np.percentile(degerler, 99):.3f}")
-        print(f"  max        {degerler.max():.3f}")
+    if len(en_yakinlar):
+        print(f"  ortalama   {en_yakinlar.mean():.3f}")
+        print(f"  p90        {np.percentile(en_yakinlar, 90):.3f}")
+        print(f"  p99        {np.percentile(en_yakinlar, 99):.3f}")
+        print(f"  max        {en_yakinlar.max():.3f}")
     else:
         print("  (kalan ornek yok)")
 
     print(f"  > esik     {len(silinecek)} ornek silinecek")
     print("-" * 52)
 
-    for qa_id, (komsu, test_id) in sorted(
-        silinecek.items(), key=lambda x: -(x[1][0]["similarity"] or 2)
+    for qa_id, (h, test_id, skor) in sorted(
+        silinecek.items(),
+        key=lambda x: -(x[1][2] if x[1][2] is not None else 2),
     )[:40]:
-        skor = komsu["similarity"]
         print(f"  {test_id:<18} {skor if skor is not None else '  -  ':>6}  "
-              f"[{komsu.get('source')}] {str(komsu.get('question'))[:60]}")
+              f"[{h.get('source')}] {str(h.get('question'))[:60]}")
 
     if not silinecek:
         print("\nTemiz: hicbir ornek esigi asmiyor.")

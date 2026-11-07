@@ -884,6 +884,8 @@ def remember_answer(query, answer, verification, sources):
         documents=documents,
         verdict=verification.get("verdict"),
         confidence=verification.get("confidence"),
+        # Elle duzeltilmis / onayli ornegin uzerine yazma
+        preserve_existing=True,
     )
 
     if ok:

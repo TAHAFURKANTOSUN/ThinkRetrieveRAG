@@ -19,6 +19,13 @@ import sys
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIR = os.path.join(BASE, "benchmark")
 
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+
+import bench_data                          # noqa: E402
+
 
 # ============================================================
 # RENKLER  (dogrulanmis palet - references/palette.md)
@@ -777,14 +784,15 @@ def main():
     with open(ozet_yol, encoding="utf-8") as f:
         ozet = json.load(f)
 
-    satirlar = []
+    # summary.json ile ayni satirlar: guncel veri setine ait, ayni id
+    # icin son satir (bench_run.ozetle ile tutarli)
+    satirlar = bench_data.sonuclari_oku(sonuc_yol)
 
-    if os.path.exists(sonuc_yol):
-        with open(sonuc_yol, encoding="utf-8") as f:
-            for satir in f:
-                satir = satir.strip()
-                if satir:
-                    satirlar.append(json.loads(satir))
+    if os.path.exists(os.path.join(OUT_DIR, bench_data.JSONL_ADI)):
+        kayitlar, _ = bench_data.veri_seti_oku(OUT_DIR)
+        satirlar, _ = bench_data.guncel_satirlar(satirlar, kayitlar)
+    else:
+        satirlar = bench_data.son_satirlar(satirlar)
 
     cikti = os.path.join(OUT_DIR, "report.html")
 

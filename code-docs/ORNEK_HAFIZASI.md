@@ -44,7 +44,7 @@ soru → retrieval → T1 ARA CEVAP (ekranda akar)
 |---|---|---|
 | `verified` | Canlı sohbette GLM PASS + yeterli güven (otomatik) | **onay bekler** (`QA_AUTO_APPROVE=false`) |
 | `manual` | Sohbetteki "👍" düğmesi ya da admin panelinde "Yeni Örnek" | onaylı |
-| `generated` | `python tools/qa_seed.py --n 50` — belgelerden, çözüm yolu biçiminde; PASS almayan ve değerlendirme setine > 0.90 benzeyen eklenmez | onaylı |
+| `generated` | `python tools/qa_seed.py --n 50` — belgelerden, çözüm yolu biçiminde; PASS almayan, değerlendirme setine > 0.90 benzeyen ve değerlendirme sorularının altın pasajından üretilen eklenmez | onaylı |
 | `benchmark` | `python tools/qa_seed.py --from-bench` — **sızıntılı**, ölçümden önce silin | onaylı |
 
 Onay bekleyen örnekler aramada kullanılmaz. Makalede örnek bankası statik;
@@ -52,7 +52,12 @@ burada GLM'in kaçırdığı bir hata benzer sorularda örnek olarak geri döneb
 Admin panelinde "Onay bekleyen" filtresiyle gözden geçirip onaylayın.
 
 Aynı soru (büyük/küçük harf, noktalama ve Türkçe karakter farkı gözetilmeden)
-yeniden eklenirse eski kaydın üzerine yazılır.
+tek kimliğe iner. **Otomatik kayıt (canlı sohbet) ve `qa_seed` var olan bir
+kayda dokunmaz**; yalnızca onay bekleyen bir öneriyi daha yeni cevapla
+günceller (eklenme zamanı ve kullanım sayacı korunur). Eskiden canlı cevap,
+elle düzeltilmiş ya da onaylı örneğin üzerine yazılıyor ve onaylı durumunu
+miras alıyordu: incelenmemiş cevap admin onayı olmadan kullanıma giriyordu.
+Bir örneği değiştirmek için admin panelinde "Düzenle".
 
 ## Başlangıç
 

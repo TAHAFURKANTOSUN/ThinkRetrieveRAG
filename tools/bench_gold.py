@@ -19,17 +19,17 @@ altin cevap, dogru sistem cevabini "yanlis" gosterir.
 
 Yazmadan once dataset.jsonl ve dataset_review.csv yedeklenir
 (.bak.<zaman>).
+
+CSV'de elle yaptigin duzeltmeler (keep, soru, altin_cevap) okunur ve
+KORUNUR (tools/bench_data.py). Eskiden CSV JSONL'den yeniden
+yaziliyordu ve altin_cevap duzeltmeleri siliniyordu.
 """
 
 import argparse
-import csv
 import importlib.util
-import json
 import os
 import re
-import shutil
 import sys
-import time
 
 from dotenv import load_dotenv
 
@@ -41,17 +41,20 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+
 
 from app import glm_client                 # noqa: E402
+
+import bench_data                          # noqa: E402
 
 
 OUT_DIR = os.path.join(BASE, "benchmark")
 
-CSV_ALANLARI = [
-    "id", "keep", "soru", "altin_cevap", "tip", "zorluk",
-    "beklenen_belge", "beklenen_sayfa", "beklenen_bolum",
-    "ngram_ortusme", "kaynak_metin", "beklenen_chunk_id",
-]
+CSV_ALANLARI = bench_data.CSV_ALANLARI
 
 
 ALTIN_SYSTEM = """Sen bir Türk hukuku uzmanısın. Bir RAG sisteminin cevap
@@ -134,19 +137,6 @@ def altin_uret(kayit):
     return cevap, None
 
 
-def csv_keep_oku(yol):
-
-    if not os.path.exists(yol):
-        return {}
-
-    with open(yol, encoding="utf-8-sig", newline="") as f:
-        return {
-            satir["id"]: str(satir.get("keep", "1")).strip()
-            not in ("0", "", "false", "False")
-            for satir in csv.DictReader(f)
-        }
-
-
 def main():
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[1])
@@ -159,15 +149,15 @@ def main():
                         help="dakikada en fazla GLM istegi")
     args = parser.parse_args()
 
-    jsonl = os.path.join(OUT_DIR, "dataset.jsonl")
-    csv_yol = os.path.join(OUT_DIR, "dataset_review.csv")
+    jsonl = os.path.join(OUT_DIR, bench_data.JSONL_ADI)
 
     if not os.path.exists(jsonl):
         raise SystemExit(f"{jsonl} yok. Once: python tools/bench_generate.py")
 
-    kayitlar = [
-        json.loads(s) for s in open(jsonl, encoding="utf-8") if s.strip()
-    ]
+    # CSV'deki elle verilmis kararlar (keep, soru, altin_cevap) dahil
+    kayitlar, bilgi = bench_data.veri_seti_oku(OUT_DIR, sadece_aktif=False)
+
+    bench_data.bilgiyi_yazdir(bilgi)
 
     bg = _yukle_modul(
         "bench_generate", os.path.join(BASE, "tools", "bench_generate.py")
@@ -175,13 +165,6 @@ def main():
     qs = _yukle_modul(
         "qa_seed", os.path.join(BASE, "tools", "qa_seed.py")
     )
-
-    # CSV'deki elle verilmis keep kararlarini koru
-    csv_keep = csv_keep_oku(csv_yol)
-
-    for kayit in kayitlar:
-        if kayit["id"] in csv_keep:
-            kayit["keep"] = 1 if csv_keep[kayit["id"]] else 0
 
     # ----------------------------------------------------------
     # Gurultu
@@ -256,21 +239,8 @@ def main():
     # Yaz (once yedek)
     # ----------------------------------------------------------
 
-    zaman = int(time.time())
-
-    for yol in (jsonl, csv_yol):
-        if os.path.exists(yol):
-            shutil.copy2(yol, f"{yol}.bak.{zaman}")
-
-    with open(jsonl, "w", encoding="utf-8") as f:
-        for kayit in kayitlar:
-            f.write(json.dumps(kayit, ensure_ascii=False) + "\n")
-
-    with open(csv_yol, "w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_ALANLARI)
-        writer.writeheader()
-        for kayit in kayitlar:
-            writer.writerow({k: kayit.get(k) for k in CSV_ALANLARI})
+    # Yedek + CSV'deki ek sutunlar korunur
+    zaman = bench_data.veri_seti_yaz(kayitlar, OUT_DIR)
 
     altinli = sum(1 for k in kayitlar if k.get("keep", 1) and k.get("altin_cevap"))
     aktif = sum(1 for k in kayitlar if k.get("keep", 1))
