@@ -110,7 +110,7 @@ class DocumentService:
         if not pages:
 
             raise ValueError(
-                "Belgeden metin çıkarılamadı."
+                "Could not extract text from the document."
             )
 
 
@@ -143,7 +143,7 @@ class DocumentService:
         if not children:
 
             raise ValueError(
-                "Belgeden child chunk oluşturulamadı."
+                "Could not split the document into searchable passages."
             )
 
 

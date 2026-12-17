@@ -916,7 +916,7 @@ def get_example(qa_id):
     source = _get_source(qa_id, LIST_FIELDS)
 
     if not source:
-        raise QAError("Örnek bulunamadı.", 404)
+        raise QAError("Example not found.", 404)
 
     return source
 
@@ -927,7 +927,7 @@ def create_example(question, answer, source=SOURCE_MANUAL):
     question = (question or "").strip()
 
     if _get_source(qa_id_for(question), ["qa_id"]):
-        raise QAError("Bu soru örnek hafızasında zaten var.", 409)
+        raise QAError("This question is already in Example Memory.", 409)
 
     ok, detail = add_example(
         question, answer, source=source, refresh=True,
@@ -936,8 +936,8 @@ def create_example(question, answer, source=SOURCE_MANUAL):
 
     if not ok:
         raise QAError(
-            "Soru en az 8, cevap en az 20 karakter olmalı."
-            if detail == "too_short" else "Örnek eklenemedi.",
+            "The question must be at least 8 characters and the answer at least 20."
+            if detail == "too_short" else "Could not add the example.",
             400 if detail == "too_short" else 500,
         )
 
@@ -956,17 +956,17 @@ def update_example(qa_id, question, answer):
     answer = (answer or "").strip()
 
     if len(question) < 8 or len(answer) < 20:
-        raise QAError("Soru en az 8, cevap en az 20 karakter olmalı.")
+        raise QAError("The question must be at least 8 characters and the answer at least 20.")
 
     eski = _get_source(qa_id)
 
     if not eski:
-        raise QAError("Örnek bulunamadı.", 404)
+        raise QAError("Example not found.", 404)
 
     yeni_id = qa_id_for(question)
 
     if yeni_id != qa_id and _get_source(yeni_id, ["qa_id"]):
-        raise QAError("Bu soru örnek hafızasında zaten var.", 409)
+        raise QAError("This question is already in Example Memory.", 409)
 
     soru_degisti = normalize_question(question) != normalize_question(
         eski.get("question")

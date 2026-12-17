@@ -141,28 +141,28 @@ def _explain(response) -> str:
             ".env icindeki T1_API_KEY birebir ayni olmali."
         ),
         402: (
-            "ngrok kotasi doldu (free plan: 1 GB/ay trafik, "
-            "20.000 HTTP istek/ay)."
+            "The ngrok quota has been reached (free plan: 1 GB of traffic and "
+            "20,000 HTTP requests per month)."
         ),
         404: (
-            "ngrok tuneli kapali (ERR_NGROK_3200) ya da yol yanlis. "
-            "Kaggle'da tunnel hucresini tekrar calistir ve "
-            "T1_API_URL'i guncelle. URL sonunda /v1/... OLMAMALI. "
-            "Static domain kullanirsan bu URL bir daha degismez."
+            "The ngrok tunnel is offline (ERR_NGROK_3200) or the path is incorrect. "
+            "Rerun the tunnel cell in Kaggle and "
+            "update T1_API_URL to the base URL. "
+            "A static domain keeps this URL stable."
         ),
         429: (
-            "ngrok rate limit. Kisa bir sure bekleyip tekrar dene."
+            "The ngrok rate limit was reached. Try again shortly."
         ),
         502: (
-            "Tunnel ayakta ama Kaggle'daki uvicorn cevap vermiyor. "
-            "Notebook'ta server hucresi hala calisiyor mu kontrol et."
+            "The tunnel is online, but Uvicorn in Kaggle is unresponsive. "
+            "Check whether the notebook server cell is running."
         ),
         503: (
-            "Sunucu mesgul ya da GPU bellegi doldu (OOM). "
-            "max_tokens'i dusur."
+            "The server is busy or the GPU ran out of memory. "
+            "Reduce max_tokens."
         ),
         504: (
-            "Upstream timeout. Kaggle session'i dusmus olabilir."
+            "Upstream timeout. The Kaggle session may have ended."
         ),
     }
 
@@ -170,9 +170,9 @@ def _explain(response) -> str:
 
     # ngrok kendi hata kodunu govdeye yaziyor
     if "ERR_NGROK_" in body:
-        hint = f"{hint} (ngrok hata kodu govdede)".strip()
+        hint = f"{hint} (ngrok error code in the response body)".strip()
 
-    return f"HTTP {response.status_code}. {hint} Govde: {body}"
+    return f"HTTP {response.status_code}. {hint} Response body: {body}"
 
 
 def _iter_sse(response):
@@ -226,7 +226,7 @@ def _stream_once(url, payload, timeout):
 
                 if "error" in event:
                     raise T1Error(
-                        f"T1 inference hatasi: {event['error']}"
+                        f"T1 inference error: {event['error']}"
                     )
 
                 choices = event.get("choices") or []
@@ -262,7 +262,7 @@ def _stream_once(url, payload, timeout):
         content = "".join(chunks)
 
         if not content.strip():
-            raise T1Error("T1 bos cevap dondu.")
+            raise T1Error("T1 returned an empty answer.")
 
         return {
             "content": content,
@@ -293,7 +293,7 @@ def _blocking_once(url, payload, timeout):
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
-        raise T1Error(f"T1 beklenmeyen response: {data}") from exc
+        raise T1Error(f"Unexpected T1 response: {data}") from exc
 
     return {
         "content": content,
@@ -310,7 +310,7 @@ def chat_with_t1(
 ):
 
     if not T1_API_URL:
-        raise T1Error(".env icinde T1_API_URL tanimli degil.")
+        raise T1Error("Set T1_API_URL in .env.")
 
     url = f"{T1_API_URL}/v1/chat/completions"
 
@@ -338,8 +338,8 @@ def chat_with_t1(
 
             if not result["content"]:
                 raise T1Error(
-                    "T1 sadece <think> blogu uretti. "
-                    "max_tokens'i arttir veya T1_THINKING=false yap."
+                    "T1 returned only a <think> block. "
+                    "Increase max_tokens or set T1_THINKING=false."
                 )
 
             result.setdefault("raw", {})
@@ -376,7 +376,7 @@ def chat_with_t1(
         ) as exc:
 
             last_error = T1Error(
-                f"Tunnel baglantisi koptu: {exc!r}"
+                f"The tunnel connection was interrupted:{exc!r}"
             )
 
         except T1Error as exc:
@@ -422,7 +422,7 @@ def stream_chat_with_t1(
     """
 
     if not T1_API_URL:
-        raise T1Error(".env icinde T1_API_URL tanimli degil.")
+        raise T1Error("Set T1_API_URL in .env.")
 
     url = f"{T1_API_URL}/v1/chat/completions"
 
@@ -457,7 +457,7 @@ def stream_chat_with_t1(
 
                 if "error" in event:
                     raise T1Error(
-                        f"T1 inference hatasi: {event['error']}"
+                        f"T1 inference error: {event['error']}"
                     )
 
                 choices = event.get("choices") or []
@@ -495,7 +495,7 @@ def stream_chat_with_t1(
             # cagiran taraf hatayi gorsun).
             if not produced:
                 raise T1Error(
-                    f"Tunnel baglantisi koptu: {exc!r}"
+                    f"The tunnel connection was interrupted:{exc!r}"
                 ) from exc
 
             interrupted = repr(exc)[:200]
@@ -506,7 +506,7 @@ def stream_chat_with_t1(
             )
 
     if not produced:
-        raise T1Error("T1 bos cevap dondu.")
+        raise T1Error("T1 returned an empty answer.")
 
     meta = {
         "finish_reason": finish_reason or (

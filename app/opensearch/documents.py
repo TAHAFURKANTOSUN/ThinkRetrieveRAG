@@ -66,7 +66,7 @@ def bulk_index_documents(
     if len(embeddings) != len(documents):
 
         raise ValueError(
-            "documents ve embeddings uzunluklari farkli: "
+            "The number of documents and embeddings differs:"
             f"{len(documents)} != {len(embeddings)}"
         )
 

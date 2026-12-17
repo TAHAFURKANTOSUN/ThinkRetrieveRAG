@@ -531,7 +531,7 @@ def clean_message(message):
     if not query:
         raise HTTPException(
             status_code=400,
-            detail="Mesaj boş olamaz."
+            detail="The message cannot be empty."
         )
 
     return query
@@ -1015,7 +1015,7 @@ def chat_event_stream(query, top_k):
 
         yield _sse({
             "type": "status",
-            "message": "Belgeler aranıyor..."
+            "message": "Searching documents..."
         })
 
         messages, sources, parents, context = prepare_query(query, top_k)
@@ -1042,7 +1042,7 @@ def chat_event_stream(query, top_k):
 
         yield _sse({
             "type": "status",
-            "message": f"{len(parents)} bölüm bulundu, cevap yazılıyor..."
+            "message": f"Sections found: {len(parents)}. Writing an answer..."
         })
 
         buffer = []
@@ -1113,9 +1113,9 @@ def chat_event_stream(query, top_k):
                 yield _sse({
                     "type": "status",
                     "message": (
-                        f"Ara cevap {len(ornekler)} benzer örnekle "
-                        "gözden geçiriliyor"
-                        + (f" (adım {adim})..." if adim > 1 else "...")
+                        "Refining the draft answer using "
+                        f"{len(ornekler)} similar example(s)"
+                        + (f" (step {adim})..." if adim > 1 else "...")
                     ),
                 })
 
@@ -1139,8 +1139,8 @@ def chat_event_stream(query, top_k):
                 yield _sse({
                     "type": "status",
                     "message": (
-                        "Örneklerle gözden geçirme başarısız; "
-                        "son geçerli cevap kullanılıyor."
+                        "Example-based refinement failed. "
+                        "Using the last available answer."
                     ),
                 })
 
@@ -1154,7 +1154,7 @@ def chat_event_stream(query, top_k):
 
             yield _sse({
                 "type": "status",
-                "message": "Cevap kaynaklara karşı doğrulanıyor..."
+                "message": "Verifying the answer against the sources..."
             })
 
             dogrulama_kaynaklari = judge_sources(sources, parents)
@@ -1207,7 +1207,7 @@ def chat_event_stream(query, top_k):
 
         yield _sse({
             "type": "error",
-            "message": f"Beklenmeyen hata: {exc!r}"
+            "message": f"Unexpected error: {exc!r}"
         })
 
         yield "data: [DONE]\n\n"
@@ -1280,8 +1280,8 @@ def upload_document(
             status_code=400,
 
             detail=(
-                "Desteklenmeyen dosya formatı. "
-                "PDF, DOCX, TXT veya MD kullanın."
+                "Unsupported file format. "
+                "Use PDF, DOCX, TXT, or MD."
             )
         )
 
@@ -1307,8 +1307,8 @@ def upload_document(
         raise HTTPException(
             status_code=409,
             detail=(
-                f"'{file.filename}' zaten yüklü. Yeniden yüklemek "
-                "için önce Belgeler sayfasından silin."
+                f"'{file.filename}' is already uploaded. To upload it again, "
+                "delete it from the Documents page first."
             )
         )
 
@@ -1354,7 +1354,7 @@ def upload_document(
                     raise HTTPException(
                         status_code=413,
                         detail=(
-                            "Dosya çok büyük. Üst sınır "
+                            "The file is too large. The limit is "
                             f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB "
                             "(MAX_UPLOAD_MB)."
                         )
@@ -1399,8 +1399,8 @@ def upload_document(
         raise HTTPException(
             status_code=409,
             detail=(
-                "Bu dosyanın içeriği zaten "
-                f"'{exc.existing.get('name')}' adıyla yüklü."
+                "This file's contents are already uploaded as "
+                f"'{exc.existing.get('name')}'."
             )
         )
 
@@ -1456,7 +1456,7 @@ def list_documents():
 
         raise HTTPException(
             status_code=500,
-            detail="Belge listesi alinamadi."
+            detail="Could not load the document list."
         )
 
 
@@ -1558,7 +1558,7 @@ def qa_list(
         )
     except Exception as exc:  # noqa: BLE001
         logger.error("[QA] liste hatasi: %r", exc)
-        raise HTTPException(500, "Örnekler listelenemedi.")
+        raise HTTPException(500, "Could not list examples.")
 
 
 @app.get("/api/v1/qa/similar")
@@ -1570,7 +1570,7 @@ def qa_similar(q: str, k: int = 10, draft: str = ""):
     """
 
     if len(q.strip()) < 3:
-        raise HTTPException(400, "Soru çok kısa.")
+        raise HTTPException(400, "The question is too short.")
 
     return qa_memory.similar_for_admin(
         q, k=max(1, min(k, 50)), draft=draft or None
@@ -1621,7 +1621,7 @@ def qa_delete(qa_id: str):
     deleted = qa_memory.delete_examples([qa_id])
 
     if not deleted:
-        raise HTTPException(404, "Örnek bulunamadı.")
+        raise HTTPException(404, "Example not found.")
 
     return {"status": "success", "deleted": deleted}
 
@@ -1689,7 +1689,7 @@ def remove_document(
 
         raise HTTPException(
             status_code=500,
-            detail="Belge silinemedi."
+            detail="Could not delete the document."
         )
 
 

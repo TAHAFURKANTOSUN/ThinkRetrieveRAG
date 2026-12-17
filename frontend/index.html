@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="en">
 
 <head>
 
@@ -49,7 +49,7 @@
                 data-page="chat"
             >
                 <span>💬</span>
-                Sohbet
+                Chat
             </button>
 
             <button
@@ -57,7 +57,7 @@
                 data-page="documents"
             >
                 <span>📄</span>
-                Belgeler
+                Documents
             </button>
 
             <button
@@ -65,7 +65,7 @@
                 data-page="upload"
             >
                 <span>⬆</span>
-                Belge Yükle
+                Upload Documents
             </button>
 
             <button
@@ -73,7 +73,7 @@
                 data-page="memory"
             >
                 <span>🧠</span>
-                Örnek Hafızası
+                Example Memory
             </button>
 
         </nav>
@@ -82,7 +82,7 @@
         <div class="system-status">
 
             <div class="status-title">
-                Sistem Durumu
+                System Status
             </div>
 
             <div class="status-row">
@@ -90,7 +90,7 @@
                 <span class="status-dot"></span>
 
                 <span id="systemStatus">
-                    Kontrol ediliyor...
+                    Checking...
                 </span>
 
             </div>
@@ -111,11 +111,11 @@
             <div>
 
                 <h2 id="pageTitle">
-                    Sohbet
+                    Chat
                 </h2>
 
                 <p id="pageDescription">
-                    Yüklediğiniz belgeler üzerinden soru sorun.
+                    Ask questions about your uploaded documents.
                 </p>
 
             </div>
@@ -128,7 +128,7 @@
 
                 <span>＋</span>
 
-                Belge Yükle
+                Upload Documents
 
             </button>
 
@@ -165,13 +165,11 @@
                             </div>
 
                             <h3>
-                                Belgelerinize soru sorun
+                                Ask questions about your documents
                             </h3>
 
                             <p>
-                                Cevaplar yalnızca yüklediğiniz
-                                belgelerden üretilir ve kaynak
-                                gösterilir.
+                                Answers are based on your uploaded documents and include source citations.
                             </p>
 
                             <div
@@ -180,15 +178,15 @@
                             >
 
                                 <button class="suggestion">
-                                    Bu belgeler ne hakkında?
+                                    What are these documents about?
                                 </button>
 
                                 <button class="suggestion">
-                                    Ana başlıkları özetle.
+                                    Summarize the main topics.
                                 </button>
 
                                 <button class="suggestion">
-                                    En önemli üç bulgu nedir?
+                                    What are the three most important findings?
                                 </button>
 
                             </div>
@@ -204,11 +202,11 @@
                             id="chatWarning"
                             class="chat-warning hidden"
                         >
-                            Index'te belge yok. Önce
+                            The index is empty. Please
                             <button
                                 class="link-button"
                                 data-page="upload"
-                            >belge yükleyin</button>.
+                            >upload a document</button>.
                         </div>
 
                         <div class="composer-row">
@@ -216,13 +214,13 @@
                             <textarea
                                 id="chatInput"
                                 rows="1"
-                                placeholder="Sorunuzu yazın... (Enter ile gönder, Shift+Enter yeni satır)"
+                                placeholder="Type your question... (Enter to send, Shift+Enter for a new line)"
                             ></textarea>
 
                             <button
                                 id="chatSend"
                                 class="send-button"
-                                title="Gönder"
+                                title="Send"
                             >
                                 ➤
                             </button>
@@ -234,9 +232,9 @@
 
                             <label
                                 class="topk"
-                                title="Reranker'dan kaç parça alınacak"
+                                title="Number of passages to return from the reranker"
                             >
-                                Kaynak sayısı
+                                Number of sources
 
                                 <select id="topK">
                                     <option>3</option>
@@ -250,7 +248,7 @@
                                 id="chatClear"
                                 class="text-button"
                             >
-                                Sohbeti temizle
+                                Clear chat
                             </button>
 
                         </div>
@@ -280,7 +278,7 @@
                         <div>
 
                             <span>
-                                Toplam Belge
+                                Total Documents
                             </span>
 
                             <strong id="documentCount">
@@ -326,7 +324,7 @@
                             </span>
 
                             <strong>
-                                Aktif
+                                Active
                             </strong>
 
                         </div>
@@ -345,11 +343,11 @@
                         <div>
 
                             <h3>
-                                Belgeler
+                                Documents
                             </h3>
 
                             <p>
-                                OpenSearch üzerinde bulunan belgeler
+                                Documents indexed in OpenSearch
                             </p>
 
                         </div>
@@ -359,7 +357,7 @@
                             id="refreshButton"
                             class="secondary-button"
                         >
-                            ↻ Yenile
+                            ↻ Refresh
                         </button>
 
                     </div>
@@ -374,23 +372,23 @@
                                 <tr>
 
                                     <th>
-                                        Belge
+                                        Document
                                     </th>
 
                                     <th>
-                                        Tür
+                                        Type
                                     </th>
 
                                     <th>
-                                        Boyut
+                                        Size
                                     </th>
 
                                     <th>
-                                        Durum
+                                        Status
                                     </th>
 
                                     <th>
-                                        İşlem
+                                        Actions
                                     </th>
 
                                 </tr>
@@ -406,7 +404,7 @@
                                         colspan="5"
                                         class="empty"
                                     >
-                                        Henüz belge yüklenmedi.
+                                        No documents uploaded yet.
                                     </td>
 
                                 </tr>
@@ -441,11 +439,11 @@
                         </div>
 
                         <h3>
-                            Belgelerinizi buraya bırakın
+                            Drop your documents here
                         </h3>
 
                         <p>
-                            veya bilgisayarınızdan seçin
+                            or select them from your computer
                         </p>
 
 
@@ -453,7 +451,7 @@
                             id="selectButton"
                             class="primary-button"
                         >
-                            Dosya Seç
+                            Choose Files
                         </button>
 
 
@@ -468,7 +466,7 @@
 
                         <div class="supported">
 
-                            Desteklenen formatlar:
+                            Supported formats:
                             PDF, DOC, DOCX, TXT, MD
 
                         </div>
@@ -486,14 +484,14 @@
                         <div class="file-list-header">
 
                             <h3>
-                                Yüklenecek Belgeler
+                                Documents to Upload
                             </h3>
 
                             <button
                                 id="clearFiles"
                                 class="text-button"
                             >
-                                Temizle
+                                Clear
                             </button>
 
                         </div>
@@ -509,7 +507,7 @@
 
                             ⬆
 
-                            Belgeleri İşle
+                            Process Documents
 
                         </button>
 
@@ -519,7 +517,7 @@
 
             </div>
 
-            <!-- MEMORY (ORNEK HAFIZASI) PAGE -->
+            <!-- EXAMPLE MEMORY PAGE -->
 
             <div
                 id="memoryPage"
@@ -531,7 +529,7 @@
                     <div class="stat-card">
                         <div class="stat-icon">🧠</div>
                         <div>
-                            <span>Toplam Örnek</span>
+                            <span>Total Examples</span>
                             <strong id="memTotal">-</strong>
                         </div>
                     </div>
@@ -539,7 +537,7 @@
                     <div class="stat-card">
                         <div class="stat-icon">🔁</div>
                         <div>
-                            <span>Kullanılan Örnek</span>
+                            <span>Examples Used</span>
                             <strong id="memUsed">-</strong>
                         </div>
                     </div>
@@ -547,7 +545,7 @@
                     <div class="stat-card">
                         <div class="stat-icon">📈</div>
                         <div>
-                            <span>Toplam Kullanım</span>
+                            <span>Total Uses</span>
                             <strong id="memUses">-</strong>
                         </div>
                     </div>
@@ -555,7 +553,7 @@
                     <div class="stat-card">
                         <div class="stat-icon">🎯</div>
                         <div>
-                            <span>Benzerlik Eşiği</span>
+                            <span>Similarity Threshold</span>
                             <strong id="memThreshold">-</strong>
                         </div>
                     </div>
@@ -565,17 +563,16 @@
                 <div id="memSources" class="mem-sources"></div>
 
 
-                <!-- BENZERLIK TESTI -->
+                <!-- SIMILARITY TEST -->
 
                 <div class="panel mem-panel">
 
                     <div class="panel-header">
                         <div>
-                            <h3>Benzerlik Testi</h3>
+                            <h3>Similarity Test</h3>
                             <p>
-                                Bir soru yazın; hafızadaki en yakın örnekler
-                                skorlarıyla listelenir. Eşiği geçenler sohbette
-                                ikinci turda kullanılır.
+                                Enter a question to see the closest examples and their similarity scores.
+                                Examples that meet the threshold are eligible for the second chat pass.
                             </p>
                         </div>
                     </div>
@@ -585,16 +582,16 @@
                             id="memSimilarInput"
                             class="mem-input"
                             type="text"
-                            placeholder="Örn. kamu hukuku ile özel hukuk nasıl ayrılır"
+                            placeholder="e.g., How do public law and private law differ?"
                         >
                         <button id="memSimilarButton" class="primary-button">
-                            Test Et
+                            Run Test
                         </button>
                         <textarea
                             id="memSimilarDraft"
                             class="mem-textarea mem-draft"
                             rows="2"
-                            placeholder="(İsteğe bağlı) Ara cevap — sohbette arama soru + ara cevap ile yapılır (QA–QA)"
+                            placeholder="Optional draft answer. In QA–QA mode, chat searches using both the question and draft answer."
                         ></textarea>
                     </div>
 
@@ -603,27 +600,27 @@
                 </div>
 
 
-                <!-- ORNEK LISTESI -->
+                <!-- EXAMPLE LIST -->
 
                 <div class="panel mem-panel">
 
                     <div class="panel-header">
                         <div>
-                            <h3>Örnekler</h3>
+                            <h3>Examples</h3>
                             <p id="memListInfo">
-                                Soru-cevap örnekleri (yöntem ve biçim rehberi)
+                                Question and answer examples that guide approach and format
                             </p>
                         </div>
 
                         <div class="mem-header-actions">
                             <button id="memApproveSelected" class="secondary-button" disabled>
-                                ✓ Seçilileri Onayla
+                                ✓ Approve Selected
                             </button>
                             <button id="memDeleteSelected" class="secondary-button" disabled>
-                                🗑 Seçilileri Sil
+                                🗑 Delete Selected
                             </button>
                             <button id="memNewButton" class="primary-button">
-                                ＋ Yeni Örnek
+                                ＋ New Example
                             </button>
                         </div>
                     </div>
@@ -634,35 +631,35 @@
                             id="memSearch"
                             class="mem-input"
                             type="search"
-                            placeholder="Soru içinde ara..."
+                            placeholder="Search questions..."
                         >
 
                         <select id="memSource" class="mem-select">
-                            <option value="">Tüm kaynaklar</option>
-                            <option value="verified">Doğrulanmış (GLM PASS)</option>
-                            <option value="manual">Elle eklenen</option>
-                            <option value="generated">Belgelerden üretilen</option>
+                            <option value="">All sources</option>
+                            <option value="verified">Verified (GLM PASS)</option>
+                            <option value="manual">Manually added</option>
+                            <option value="generated">Generated from documents</option>
                             <option value="benchmark">Benchmark</option>
                         </select>
 
                         <select id="memStatus" class="mem-select">
-                            <option value="">Tüm durumlar</option>
-                            <option value="pending">Onay bekleyen</option>
-                            <option value="approved">Onaylı</option>
+                            <option value="">All statuses</option>
+                            <option value="pending">Pending approval</option>
+                            <option value="approved">Approved</option>
                         </select>
 
                         <select id="memSort" class="mem-select">
-                            <option value="newest">En yeni</option>
-                            <option value="oldest">En eski</option>
-                            <option value="most_used">En çok kullanılan</option>
-                            <option value="least_used">En az kullanılan</option>
-                            <option value="recently_used">Son kullanılan</option>
-                            <option value="confidence">Güven (yüksek → düşük)</option>
-                            <option value="relevance">Alaka (arama varken)</option>
+                            <option value="newest">Newest</option>
+                            <option value="oldest">Oldest</option>
+                            <option value="most_used">Most used</option>
+                            <option value="least_used">Least used</option>
+                            <option value="recently_used">Recently used</option>
+                            <option value="confidence">Confidence (highest first)</option>
+                            <option value="relevance">Relevance (when searching)</option>
                         </select>
 
                         <button id="memRefresh" class="secondary-button">
-                            ↻ Yenile
+                            ↻ Refresh
                         </button>
 
                     </div>
@@ -676,19 +673,19 @@
                                     <th class="mem-check">
                                         <input id="memSelectAll" type="checkbox">
                                     </th>
-                                    <th>Soru</th>
-                                    <th>Kaynak</th>
-                                    <th>Güven</th>
-                                    <th>Kullanım</th>
-                                    <th>Son Kullanım</th>
-                                    <th>Eklenme</th>
-                                    <th>İşlem</th>
+                                    <th>Question</th>
+                                    <th>Source</th>
+                                    <th>Confidence</th>
+                                    <th>Uses</th>
+                                    <th>Last Used</th>
+                                    <th>Added</th>
+                                    <th>Actions</th>
                                 </tr>
                             </thead>
 
                             <tbody id="memTable">
                                 <tr>
-                                    <td colspan="8" class="empty">Yükleniyor...</td>
+                                    <td colspan="8" class="empty">Loading...</td>
                                 </tr>
                             </tbody>
 
@@ -697,9 +694,9 @@
                     </div>
 
                     <div class="mem-pagination">
-                        <button id="memPrev" class="secondary-button">‹ Önceki</button>
+                        <button id="memPrev" class="secondary-button">‹ Previous</button>
                         <span id="memPageInfo">-</span>
-                        <button id="memNext" class="secondary-button">Sonraki ›</button>
+                        <button id="memNext" class="secondary-button">Next ›</button>
                     </div>
 
                 </div>
@@ -713,36 +710,35 @@
 </div>
 
 
-<!-- ORNEK DUZENLEME PENCERESI -->
+<!-- EDIT EXAMPLE DIALOG -->
 
 <div id="memModal" class="mem-modal hidden">
 
     <div class="mem-modal-box">
 
         <div class="mem-modal-header">
-            <h3 id="memModalTitle">Örnek</h3>
+            <h3 id="memModalTitle">Example</h3>
             <button id="memModalClose" class="text-button">✕</button>
         </div>
 
-        <label class="mem-label" for="memModalQuestion">Soru</label>
+        <label class="mem-label" for="memModalQuestion">Question</label>
         <textarea id="memModalQuestion" class="mem-textarea" rows="3"></textarea>
 
-        <label class="mem-label" for="memModalAnswer">Cevap</label>
+        <label class="mem-label" for="memModalAnswer">Answer</label>
         <textarea id="memModalAnswer" class="mem-textarea" rows="10"></textarea>
 
         <div id="memModalMeta" class="mem-meta"></div>
 
         <p class="mem-note">
-            Örnekler bilgi kaynağı değildir: T1'e yalnızca benzer bir sorunun nasıl
-            yapılandırıldığını gösterir. Soruyu değiştirirseniz vektörü yeniden
-            hesaplanır.
+            T1 uses examples to learn how to structure answers to similar questions.
+            Editing a question recalculates its embedding.
         </p>
 
         <div class="mem-modal-actions">
-            <button id="memModalDelete" class="secondary-button mem-danger">Sil</button>
+            <button id="memModalDelete" class="secondary-button mem-danger">Delete</button>
             <span class="mem-spacer"></span>
-            <button id="memModalCancel" class="secondary-button">İptal</button>
-            <button id="memModalSave" class="primary-button">Kaydet</button>
+            <button id="memModalCancel" class="secondary-button">Cancel</button>
+            <button id="memModalSave" class="primary-button">Save</button>
         </div>
 
     </div>
@@ -759,7 +755,7 @@
 </div>
 
 
-<script src="app.js?v=5"></script>
+<script src="app.js?v=7"></script>
 
 </body>
 

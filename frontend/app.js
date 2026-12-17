@@ -122,12 +122,12 @@ function switchPage(page) {
 
         document.getElementById(
             "pageTitle"
-        ).textContent = "Sohbet";
+        ).textContent = "Chat";
 
         document.getElementById(
             "pageDescription"
         ).textContent =
-            "Yüklediğiniz belgeler üzerinden soru sorun.";
+            "Ask questions about your uploaded documents.";
 
         refreshChatWarning();
 
@@ -149,12 +149,12 @@ function switchPage(page) {
 
         document.getElementById(
             "pageTitle"
-        ).textContent = "Belgeler";
+        ).textContent = "Documents";
 
         document.getElementById(
             "pageDescription"
         ).textContent =
-            "RAG sistemindeki belgeleri yönetin.";
+            "Manage documents in the RAG system.";
 
     }
 
@@ -168,12 +168,12 @@ function switchPage(page) {
         document.getElementById(
             "pageTitle"
         ).textContent =
-            "Belge Yükle";
+            "Upload Documents";
 
         document.getElementById(
             "pageDescription"
         ).textContent =
-            "RAG sistemine yeni belgeler ekleyin.";
+            "Add new documents to the RAG system.";
 
     }
 
@@ -186,12 +186,12 @@ function switchPage(page) {
 
         document.getElementById(
             "pageTitle"
-        ).textContent = "Örnek Hafızası";
+        ).textContent = "Example Memory";
 
         document.getElementById(
             "pageDescription"
         ).textContent =
-            "Ara cevabı gözden geçirmek için kullanılan soru-cevap örneklerini yönetin.";
+            "Manage the question and answer examples used to refine draft answers.";
 
         loadMemory();
 
@@ -339,7 +339,7 @@ function addFiles(newFiles) {
         ) {
 
             showToast(
-                `${file.name}: desteklenmeyen format`
+                `${file.name}: unsupported file format`
             );
 
             continue;
@@ -499,7 +499,7 @@ startUpload.addEventListener(
         if (files.length === 0) {
 
             showToast(
-                "Önce bir belge seçin."
+                "Select a document first."
             );
 
             return;
@@ -510,7 +510,7 @@ startUpload.addEventListener(
         startUpload.disabled = true;
 
         startUpload.textContent =
-            "Belgeler işleniyor...";
+            "Processing documents...";
 
 
         try {
@@ -523,7 +523,7 @@ startUpload.addEventListener(
 
 
             showToast(
-                "Belgeler başarıyla işlendi."
+                "Documents processed successfully."
             );
 
 
@@ -548,7 +548,7 @@ startUpload.addEventListener(
             // anlamli bir sebep dondurduyse onu goster.
             showToast(
                 error.message ||
-                "Belge yükleme sırasında hata oluştu."
+                "Could not upload documents."
             );
 
         }
@@ -557,7 +557,7 @@ startUpload.addEventListener(
             startUpload.disabled = false;
 
             startUpload.innerHTML =
-                "⬆ Belgeleri İşle";
+                "⬆ Process Documents";
 
         }
 
@@ -680,7 +680,7 @@ function renderDocuments(documents) {
                     colspan="5"
                     class="empty"
                 >
-                    Henüz belge yüklenmedi.
+                    No documents uploaded yet.
                 </td>
 
             </tr>
@@ -730,7 +730,7 @@ function renderDocuments(documents) {
                     <span
                         class="badge badge-success"
                     >
-                        Hazır
+                        Ready
                     </span>
 
                 </td>
@@ -741,7 +741,7 @@ function renderDocuments(documents) {
                         class="text-button"
                         onclick="deleteDocument('${item.id}')"
                     >
-                        Sil
+                        Delete
                     </button>
 
                 </td>
@@ -767,7 +767,7 @@ async function deleteDocument(id) {
 
     if (
         !confirm(
-            "Bu belgeyi silmek istediğinize emin misiniz?"
+            "Delete this document?"
         )
     ) {
 
@@ -797,7 +797,7 @@ async function deleteDocument(id) {
 
 
         showToast(
-            "Belge silindi."
+            "Document deleted."
         );
 
 
@@ -809,7 +809,7 @@ async function deleteDocument(id) {
         console.error(error);
 
         showToast(
-            "Belge silinemedi."
+            "Could not delete the document."
         );
 
     }
@@ -832,13 +832,13 @@ async function checkHealth() {
         if (response.ok) {
 
             systemStatus.textContent =
-                "Sistem aktif";
+                "System online";
 
         }
         else {
 
             systemStatus.textContent =
-                "Backend hatası";
+                "Server error";
 
         }
 
@@ -846,7 +846,7 @@ async function checkHealth() {
     catch {
 
         systemStatus.textContent =
-            "Backend'e ulaşılamıyor";
+            "Server unavailable";
 
     }
 
@@ -1053,7 +1053,7 @@ function addMessage(role, text) {
         document.createElement("div");
 
     avatar.className = "message-avatar";
-    avatar.textContent = role === "user" ? "S" : "R";
+    avatar.textContent = role === "user" ? "U" : "R";
 
     const body =
         document.createElement("div");
@@ -1140,7 +1140,7 @@ function renderSources(body, sources) {
         document.createElement("summary");
 
     summary.textContent =
-        `${sources.length} kaynak`;
+        `Sources (${sources.length})`;
 
     details.appendChild(summary);
 
@@ -1157,7 +1157,7 @@ function renderSources(body, sources) {
         const tags = [];
 
         if (source.page !== null && source.page !== undefined) {
-            tags.push(`s. ${source.page}`);
+            tags.push(`p. ${source.page}`);
         }
 
         if (source.section && source.section !== "-") {
@@ -1171,7 +1171,7 @@ function renderSources(body, sources) {
         item.innerHTML =
             `<div class="source-head">` +
             `<span class="source-name">` +
-            `${index + 1}. ${escapeHtml(source.document || "Bilinmeyen belge")}` +
+            `${index + 1}. ${escapeHtml(source.document || "Unknown document")}` +
             `</span>` +
             tags
                 .map(t => `<span class="source-tag">${escapeHtml(String(t))}</span>`)
@@ -1220,11 +1220,11 @@ async function sendChat() {
 
     chatBusy = true;
     send.textContent = "■";
-    send.title = "Durdur";
+    send.title = "Stop";
 
     const { body, bubble } = addMessage("bot", "");
 
-    setStatus(body, "Bağlanılıyor...");
+    setStatus(body, "Connecting...");
 
     let answer = "";
     let gotDelta = false;
@@ -1349,8 +1349,8 @@ async function sendChat() {
                         meta.className = "message-status";
 
                         meta.textContent =
-                            `İlk token ${event.meta.first_token_seconds} sn · ` +
-                            `toplam ${event.meta.total_seconds} sn`;
+                            `First token in ${event.meta.first_token_seconds} s · ` +
+                            `total ${event.meta.total_seconds} s`;
 
                         body.appendChild(meta);
                     }
@@ -1365,7 +1365,7 @@ async function sendChat() {
                         note.className = "message-status";
 
                         note.textContent =
-                            "Bağlantı kesildi, cevap eksik olabilir.";
+                            "The connection was interrupted. The answer may be incomplete.";
 
                         body.appendChild(note);
 
@@ -1399,8 +1399,8 @@ async function sendChat() {
 
                     if (event.reason === "refine") {
                         addNote(body, event.step > 1
-                            ? `Cevap ${event.step}. adımda yeni bir örnekle tekrar gözden geçirildi.`
-                            : "Ara cevap benzer örneklerle gözden geçirildi.");
+                            ? `The answer was refined again using a new example in step ${event.step}.`
+                            : "The draft answer was refined using similar examples.");
                     }
 
                     scrollChat();
@@ -1423,7 +1423,7 @@ async function sendChat() {
         if (!answer) {
 
             bubble.textContent =
-                "Model boş cevap döndü.";
+                "The model returned an empty answer.";
         }
 
     }
@@ -1435,8 +1435,8 @@ async function sendChat() {
 
             bubble.textContent =
                 answer
-                    ? answer + "\n\n[durduruldu]"
-                    : "[durduruldu]";
+                    ? answer + "\n\n[stopped]"
+                    : "[stopped]";
 
         }
         else {
@@ -1448,7 +1448,7 @@ async function sendChat() {
             }
 
             const message =
-                "Hata: " + (error.message || String(error));
+                "Error: " + (error.message || String(error));
 
             // Kismi cevap varsa ezme; altina hatayi ekle.
             if (answer) {
@@ -1479,7 +1479,7 @@ async function sendChat() {
             chatElements();
 
         sendButton.textContent = "➤";
-        sendButton.title = "Gönder";
+        sendButton.title = "Send";
 
         inputElement.focus();
 
@@ -1575,15 +1575,15 @@ function setupChat() {
 
 const VERDICT_LABELS = {
     PASS: {
-        text: "Kaynaklarla doğrulandı",
+        text: "Verified against sources",
         className: "verdict-pass"
     },
     NEED_REVISION: {
-        text: "Düzeltildi",
+        text: "Revised",
         className: "verdict-revision"
     },
     FAIL: {
-        text: "Belgelerde yeterli bilgi yok",
+        text: "Insufficient information in the documents",
         className: "verdict-fail"
     }
 };
@@ -1617,7 +1617,7 @@ function renderExamples(body, examples) {
     const summary = document.createElement("summary");
 
     summary.textContent =
-        `Benzer ${examples.length} örnek bulundu`;
+        `Similar examples found (${examples.length})`;
 
     details.appendChild(summary);
 
@@ -1629,7 +1629,7 @@ function renderExamples(body, examples) {
 
         const similarity =
             typeof example.similarity === "number"
-                ? ` (benzerlik ${example.similarity.toFixed(2)})`
+                ? ` (similarity ${example.similarity.toFixed(2)})`
                 : "";
 
         item.textContent = (example.question || "") + similarity;
@@ -1652,13 +1652,13 @@ function renderQaFooter(body, question, getAnswer, qa) {
     }
 
     if (qa.refine_failed) {
-        addNote(body, "Örneklerle gözden geçirme başarısız oldu; ara cevap gösteriliyor.");
+        addNote(body, "Example-based refinement failed. Showing the draft answer.");
     }
 
     if (qa.stored) {
         addNote(body, qa.stored_pending
-            ? "Doğrulanan bu cevap örnek hafızasına eklendi; kullanılması için Örnek Hafızası sekmesinden onaylayın."
-            : "Doğrulanan bu cevap örnek hafızasına eklendi.");
+            ? "This verified answer was added to Example Memory. Approve it there to make it available for use."
+            : "This verified answer was added to Example Memory.");
         return;
     }
 
@@ -1667,9 +1667,9 @@ function renderQaFooter(body, question, getAnswer, qa) {
 
     button.type = "button";
     button.className = "message-status";
-    button.textContent = "👍 Bu cevabı örneklere ekle";
+    button.textContent = "👍 Add this answer to examples";
     button.title =
-        "Benzer sorularda yöntem/biçim örneği olarak kullanılır; bilgi kaynağı sayılmaz.";
+        "Guides the approach and format for answers to similar questions.";
 
     button.addEventListener("click", async () => {
 
@@ -1687,7 +1687,7 @@ function renderQaFooter(body, question, getAnswer, qa) {
             });
 
             if (response.status === 409) {
-                button.textContent = "✓ Zaten örneklerde";
+                button.textContent = "✓ Already in examples";
                 return;
             }
 
@@ -1695,14 +1695,14 @@ function renderQaFooter(body, question, getAnswer, qa) {
                 throw new Error(`HTTP ${response.status}`);
             }
 
-            button.textContent = "✓ Örneklere eklendi";
+            button.textContent = "✓ Added to examples";
         }
         catch (error) {
 
             console.error(error);
 
             button.disabled = false;
-            button.textContent = "Eklenemedi, tekrar dene";
+            button.textContent = "Could not add the example. Try again.";
         }
     });
 
@@ -1734,23 +1734,23 @@ function renderVerdict(body, verification) {
         // teshise yaramiyor
         const LABELS = {
             disabled:
-                "Doğrulama kapalı",
+                "Verification is disabled",
             not_configured:
-                "Doğrulama yapılandırılmamış (.env: GLM_API_URL / GLM_MODEL)",
+                "Verification is not configured (.env: GLM_API_URL / GLM_MODEL)",
             unavailable:
-                "Doğrulama servisine ulaşılamadı",
+                "Verification service unavailable",
             rate_limited:
-                "Doğrulama atlandı: model hız sınırına takıldı (ücretsiz model yoğun ya da kota doldu)",
+                "Verification skipped because the model hit its rate limit",
             invalid_json:
-                "Doğrulama servisi geçersiz JSON döndürdü",
+                "The verification service returned invalid JSON",
             truncated:
-                "Doğrulama cevabı kesildi (GLM_MAX_TOKENS yetersiz)",
+                "The verification response exceeded GLM_MAX_TOKENS",
             empty_answer:
-                "Doğrulanacak cevap boş"
+                "The answer to verify is empty"
         };
 
         let label =
-            LABELS[status] || `Doğrulama durumu: ${status}`;
+            LABELS[status] || `Verification status: ${status}`;
 
         if (verification.error) {
             label += ` — ${verification.error}`;
@@ -1758,7 +1758,7 @@ function renderVerdict(body, verification) {
 
         badge.textContent = label;
         badge.title =
-            "Ayrıntı için: python tools/check_glm.py";
+            "Run python tools/check_glm.py for details";
 
         body.appendChild(badge);
 
@@ -1781,13 +1781,13 @@ function renderVerdict(body, verification) {
 
         if (verification.verdict === "PASS") {
             info = {
-                text: "Düzeltildi ve doğrulandı",
+                text: "Revised and verified",
                 className: "verdict-pass"
             };
         }
         else if (verification.verdict === "NEED_REVISION") {
             info = {
-                text: "Düzeltildi, hâlâ kısmen desteksiz",
+                text: "Revised with some claims still unsupported",
                 className: "verdict-revision"
             };
         }
@@ -1797,7 +1797,7 @@ function renderVerdict(body, verification) {
         // Revizyon yapilmadi (MAX_REVISIONS=0 ya da T1 hatasi):
         // gosterilen cevap taslagin kendisi.
         info = {
-            text: "Kısmen doğrulandı",
+            text: "Partially verified",
             className: "verdict-revision"
         };
     }
@@ -1825,9 +1825,9 @@ function renderVerdict(body, verification) {
    ============================================================ */
 
 const MEM_SOURCE_LABELS = {
-    verified: "Doğrulanmış",
-    manual: "Elle",
-    generated: "Üretilen",
+    verified: "Verified",
+    manual: "Manual",
+    generated: "Generated",
     benchmark: "Benchmark"
 };
 
@@ -1855,7 +1855,7 @@ function memDate(epoch) {
 
     const date = new Date(Number(epoch) * 1000);
 
-    return date.toLocaleString("tr-TR", {
+    return date.toLocaleString("en-GB", {
         day: "2-digit",
         month: "2-digit",
         year: "numeric",
@@ -2074,23 +2074,23 @@ async function loadMemoryStats() {
         });
 
         if (stats.enabled === false) {
-            parts.push('<span class="badge badge-error">Hafıza kapalı (QA_ENABLED=false)</span>');
+            parts.push('<span class="badge badge-error">Example Memory is disabled (QA_ENABLED=false)</span>');
         }
 
         if (stats.pending) {
-            parts.push(`<span class="badge badge-processing">Onay bekleyen: ${stats.pending}</span>`);
+            parts.push(`<span class="badge badge-processing">Pending approval: ${stats.pending}</span>`);
         }
 
         if (stats.stale_vectors) {
-            parts.push(`<span class="badge badge-error" title="Vektörler farklı modla üretilmiş">${stats.stale_vectors} örneğin vektörü güncel değil → python -m app.qa_memory --reembed</span>`);
+            parts.push(`<span class="badge badge-error" title="Embeddings were generated in a different mode">Examples with outdated embeddings: ${stats.stale_vectors} → python -m app.qa_memory --reembed</span>`);
         }
 
         if (stats.query_mode) {
-            parts.push(`<span class="mem-hint">Arama: ${stats.query_mode === "qa" ? "soru + ara cevap (QA–QA)" : "yalnızca soru"} · en fazla ${stats.max_steps} adım</span>`);
+            parts.push(`<span class="mem-hint">Search: ${stats.query_mode === "qa" ? "question + draft answer (QA–QA)" : "question only"} · maximum steps: ${stats.max_steps}</span>`);
         }
 
         if (stats.auto_store) {
-            parts.push(`<span class="mem-hint">Otomatik ekleme açık: GLM PASS + güven ≥ ${stats.store_min_confidence}${stats.auto_approve ? "" : " (onay bekler)"}</span>`);
+            parts.push(`<span class="mem-hint">Automatic saving enabled: GLM PASS + confidence ≥ ${stats.store_min_confidence}${stats.auto_approve ? "" : " (requires approval)"}</span>`);
         }
 
         if (stats.error) {
@@ -2101,7 +2101,7 @@ async function loadMemoryStats() {
     }
     catch (error) {
         console.error(error);
-        showToast("Hafıza istatistikleri alınamadı: " + error.message);
+        showToast("Could not load Example Memory statistics: " + error.message);
     }
 }
 
@@ -2131,7 +2131,7 @@ async function loadMemoryList() {
         console.error(error);
 
         memEl("memTable").innerHTML =
-            `<tr><td colspan="8" class="empty">Liste alınamadı: ${escapeHtml(error.message)}</td></tr>`;
+            `<tr><td colspan="8" class="empty">Could not load examples: ${escapeHtml(error.message)}</td></tr>`;
     }
 }
 
@@ -2144,7 +2144,7 @@ function renderMemoryTable() {
     const end = Math.min(memState.page * memState.size, memState.total);
 
     memEl("memPageInfo").textContent =
-        memState.total ? `${start}–${end} / ${memState.total}` : "0 kayıt";
+        memState.total ? `${start}–${end} / ${memState.total}` : "0 results";
 
     memEl("memPrev").disabled = memState.page <= 1;
     memEl("memNext").disabled = memState.page * memState.size >= memState.total;
@@ -2152,7 +2152,7 @@ function renderMemoryTable() {
     if (!memState.items.length) {
 
         tbody.innerHTML =
-            '<tr><td colspan="8" class="empty">Örnek bulunamadı.</td></tr>';
+            '<tr><td colspan="8" class="empty">No examples found.</td></tr>';
 
         updateMemorySelection();
 
@@ -2176,7 +2176,7 @@ function renderMemoryTable() {
                     <input type="checkbox" data-select="${escapeHtml(item.qa_id)}" ${checked}>
                 </td>
                 <td class="mem-question">
-                    <button class="text-button mem-q" data-action="toggle" data-index="${index}" title="Cevabı göster/gizle">
+                    <button class="text-button mem-q" data-action="toggle" data-index="${index}" title="Show or hide answer">
                         ${escapeHtml(item.question)}
                     </button>
                     ${docs ? `<div class="mem-docs">📄 ${escapeHtml(docs)}</div>` : ""}
@@ -2185,16 +2185,16 @@ function renderMemoryTable() {
                     <span class="mem-source mem-source-${escapeHtml(item.source || "")}">
                         ${escapeHtml(MEM_SOURCE_LABELS[item.source] || item.source || "-")}
                     </span>
-                    ${item.status === "pending" ? '<div><span class="badge badge-processing">onay bekliyor</span></div>' : ""}
+                    ${item.status === "pending" ? '<div><span class="badge badge-processing">Pending approval</span></div>' : ""}
                 </td>
                 <td>${confidence}</td>
                 <td><strong>${item.use_count || 0}</strong></td>
                 <td>${memDate(item.last_used_at)}</td>
-                <td>${memDate(item.created_at)}${item.updated_at ? '<div class="mem-docs">düzenlendi</div>' : ""}</td>
+                <td>${memDate(item.created_at)}${item.updated_at ? '<div class="mem-docs">edited</div>' : ""}</td>
                 <td class="mem-actions">
-                    ${item.status === "pending" ? `<button class="text-button" data-action="approve" data-id="${escapeHtml(item.qa_id)}">Onayla</button>` : ""}
-                    <button class="text-button" data-action="edit" data-id="${escapeHtml(item.qa_id)}">Düzenle</button>
-                    <button class="text-button mem-danger-text" data-action="delete" data-id="${escapeHtml(item.qa_id)}">Sil</button>
+                    ${item.status === "pending" ? `<button class="text-button" data-action="approve" data-id="${escapeHtml(item.qa_id)}">Approve</button>` : ""}
+                    <button class="text-button" data-action="edit" data-id="${escapeHtml(item.qa_id)}">Edit</button>
+                    <button class="text-button mem-danger-text" data-action="delete" data-id="${escapeHtml(item.qa_id)}">Delete</button>
                 </td>
             </tr>
             <tr id="mem-answer-${index}" class="mem-answer-row hidden">
@@ -2215,12 +2215,12 @@ function updateMemorySelection() {
     const button = memEl("memDeleteSelected");
 
     button.disabled = count === 0;
-    button.textContent = count ? `🗑 Seçilileri Sil (${count})` : "🗑 Seçilileri Sil";
+    button.textContent = count ? `🗑 Delete Selected (${count})` : "🗑 Delete Selected";
 
     const approve = memEl("memApproveSelected");
 
     approve.disabled = count === 0;
-    approve.textContent = count ? `✓ Seçilileri Onayla (${count})` : "✓ Seçilileri Onayla";
+    approve.textContent = count ? `✓ Approve Selected (${count})` : "✓ Approve Selected";
 
     const pageIds = memState.items.map(item => item.qa_id);
 
@@ -2231,7 +2231,7 @@ function updateMemorySelection() {
 
 async function deleteExample(id) {
 
-    if (!confirm("Bu örneği silmek istediğinize emin misiniz?")) {
+    if (!confirm("Delete this example?")) {
         return false;
     }
 
@@ -2241,14 +2241,14 @@ async function deleteExample(id) {
 
         memState.selected.delete(id);
 
-        showToast("Örnek silindi.");
+        showToast("Example deleted.");
 
         await loadMemory();
 
         return true;
     }
     catch (error) {
-        showToast("Silinemedi: " + error.message);
+        showToast("Could not delete: " + error.message);
         return false;
     }
 }
@@ -2263,12 +2263,12 @@ async function approveExamples(ids) {
             body: JSON.stringify({ ids })
         });
 
-        showToast(`${result.approved} örnek onaylandı.`);
+        showToast(`Examples approved: ${result.approved}.`);
 
         await loadMemory();
     }
     catch (error) {
-        showToast("Onaylanamadı: " + error.message);
+        showToast("Could not approve: " + error.message);
     }
 }
 
@@ -2291,7 +2291,7 @@ async function deleteSelectedExamples() {
         return;
     }
 
-    if (!confirm(`${ids.length} örneği silmek istediğinize emin misiniz?`)) {
+    if (!confirm(`Delete selected examples (${ids.length})?`)) {
         return;
     }
 
@@ -2304,12 +2304,12 @@ async function deleteSelectedExamples() {
 
         memState.selected.clear();
 
-        showToast(`${result.deleted} örnek silindi.`);
+        showToast(`Examples deleted: ${result.deleted}.`);
 
         await loadMemory();
     }
     catch (error) {
-        showToast("Silinemedi: " + error.message);
+        showToast("Could not delete: " + error.message);
     }
 }
 
@@ -2318,7 +2318,7 @@ async function openMemoryModal(id) {
 
     memState.editing = id;
 
-    memEl("memModalTitle").textContent = id ? "Örneği Düzenle" : "Yeni Örnek";
+    memEl("memModalTitle").textContent = id ? "Edit Example" : "New Example";
     memEl("memModalDelete").classList.toggle("hidden", !id);
     memEl("memModalQuestion").value = "";
     memEl("memModalAnswer").value = "";
@@ -2328,7 +2328,7 @@ async function openMemoryModal(id) {
 
     if (!id) {
         memEl("memModalMeta").innerHTML =
-            '<span class="mem-hint">Kaynak: Elle eklenen</span>';
+            '<span class="mem-hint">Source: Manually added</span>';
         memEl("memModalQuestion").focus();
         return;
     }
@@ -2341,13 +2341,13 @@ async function openMemoryModal(id) {
         memEl("memModalAnswer").value = item.answer || "";
 
         const meta = [
-            `Kaynak: ${MEM_SOURCE_LABELS[item.source] || item.source || "-"}`,
-            `Güven: ${typeof item.confidence === "number" ? item.confidence.toFixed(2) : "-"}`,
-            `Kullanım: ${item.use_count || 0}`,
-            `Son kullanım: ${memDate(item.last_used_at)}`,
-            `Eklenme: ${memDate(item.created_at)}`,
-            item.updated_at ? `Düzenlenme: ${memDate(item.updated_at)}` : null,
-            (item.documents || []).length ? `Belgeler: ${item.documents.join(", ")}` : null,
+            `Source: ${MEM_SOURCE_LABELS[item.source] || item.source || "-"}`,
+            `Confidence: ${typeof item.confidence === "number" ? item.confidence.toFixed(2) : "-"}`,
+            `Uses: ${item.use_count || 0}`,
+            `Last used: ${memDate(item.last_used_at)}`,
+            `Added: ${memDate(item.created_at)}`,
+            item.updated_at ? `Updated: ${memDate(item.updated_at)}` : null,
+            (item.documents || []).length ? `Documents: ${item.documents.join(", ")}` : null,
             `Kimlik: ${item.qa_id}`
         ].filter(Boolean);
 
@@ -2355,7 +2355,7 @@ async function openMemoryModal(id) {
             meta.map(m => `<span>${escapeHtml(m)}</span>`).join("");
     }
     catch (error) {
-        showToast("Örnek alınamadı: " + error.message);
+        showToast("Could not load example: " + error.message);
         closeMemoryModal();
     }
 }
@@ -2373,7 +2373,7 @@ async function saveMemoryModal() {
     const answer = memEl("memModalAnswer").value.trim();
 
     if (question.length < 8 || answer.length < 20) {
-        showToast("Soru en az 8, cevap en az 20 karakter olmalı.");
+        showToast("The question must be at least 8 characters and the answer at least 20.");
         return;
     }
 
@@ -2396,7 +2396,7 @@ async function saveMemoryModal() {
                 memState.selected.delete(oldId);
             }
 
-            showToast("Örnek güncellendi.");
+            showToast("Example updated.");
         }
         else {
 
@@ -2405,7 +2405,7 @@ async function saveMemoryModal() {
                 body: JSON.stringify({ question, answer })
             });
 
-            showToast("Örnek eklendi.");
+            showToast("Example added.");
         }
 
         closeMemoryModal();
@@ -2413,7 +2413,7 @@ async function saveMemoryModal() {
         await loadMemory();
     }
     catch (error) {
-        showToast("Kaydedilemedi: " + error.message);
+        showToast("Could not save: " + error.message);
     }
     finally {
         button.disabled = false;
@@ -2428,11 +2428,11 @@ async function runSimilarityTest() {
     const box = memEl("memSimilarResults");
 
     if (question.length < 3) {
-        showToast("Test için bir soru yazın.");
+        showToast("Enter a question to run the test.");
         return;
     }
 
-    box.innerHTML = '<div class="mem-hint">Hesaplanıyor...</div>';
+    box.innerHTML = '<div class="mem-hint">Calculating...</div>';
 
     try {
 
@@ -2445,7 +2445,7 @@ async function runSimilarityTest() {
         const results = data.results || [];
 
         if (!results.length) {
-            box.innerHTML = '<div class="mem-hint">Hafıza boş ya da sonuç yok.</div>';
+            box.innerHTML = '<div class="mem-hint">No matching examples.</div>';
             return;
         }
 
@@ -2453,12 +2453,12 @@ async function runSimilarityTest() {
         const used = Math.min(passing, data.max_examples || 0);
 
         const mode = data.query_mode === "qa"
-            ? (data.with_draft ? " Sorgu: soru + ara cevap." : " Sorgu: yalnızca soru (sohbette ara cevap da eklenir, skorlar biraz farklı olabilir).")
+            ? (data.with_draft ? " Query uses the question and draft answer." : " Query uses the question only. Chat also includes the draft answer, which can affect scores.")
             : "";
 
         const summary = (passing
-            ? `Eşik ${data.threshold.toFixed(2)}: ${passing} örnek geçiyor, sohbette ilk ${used} tanesi kullanılır (ikinci tur çalışır).`
-            : `Eşik ${data.threshold.toFixed(2)}: hiçbir örnek geçmiyor, ikinci tur ÇALIŞMAZ (ara cevap son cevap olur).`) + mode;
+            ? `Examples meeting the threshold of ${data.threshold.toFixed(2)}: ${passing}. Chat uses the top ${used} in its second pass.`
+            : `No examples meet the threshold of ${data.threshold.toFixed(2)}. Chat keeps the draft answer.`) + mode;
 
         box.innerHTML =
             `<div class="mem-hint">${escapeHtml(summary)}</div>` +
@@ -2478,9 +2478,9 @@ async function runSimilarityTest() {
                         </div>
                         <div class="mem-sim-body">
                             <div>
-                                ${r.passes ? '<span class="badge badge-success">eşiği geçiyor</span>' : ""}
+                                ${r.passes ? '<span class="badge badge-success">Meets threshold</span>' : ""}
                                 <span class="mem-source mem-source-${escapeHtml(r.source || "")}">${escapeHtml(MEM_SOURCE_LABELS[r.source] || r.source || "-")}</span>
-                                <button class="text-button" data-action="edit" data-id="${escapeHtml(r.qa_id)}">Düzenle</button>
+                                <button class="text-button" data-action="edit" data-id="${escapeHtml(r.qa_id)}">Edit</button>
                             </div>
                             <div class="mem-sim-q">${escapeHtml(r.question)}</div>
                             <div class="mem-sim-a">${escapeHtml(r.answer || "")}</div>
@@ -2490,6 +2490,6 @@ async function runSimilarityTest() {
             }).join("");
     }
     catch (error) {
-        box.innerHTML = `<div class="mem-hint">Hata: ${escapeHtml(error.message)}</div>`;
+        box.innerHTML = `<div class="mem-hint">Error: ${escapeHtml(error.message)}</div>`;
     }
 }

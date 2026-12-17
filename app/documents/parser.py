@@ -110,7 +110,7 @@ def extract_document(path: str):
     if extension not in SUPPORTED_EXTENSIONS:
 
         raise ValueError(
-            f"Desteklenmeyen dosya türü: {extension}"
+            f"Unsupported file type:{extension}"
         )
 
     if extension == ".pdf":
